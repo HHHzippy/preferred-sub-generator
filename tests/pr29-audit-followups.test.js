@@ -11,30 +11,13 @@ import { relayCheckHost as relayCheckHostFromProbe } from "../scripts/china-prob
 import { buildUpdatePayload, readPendingMax } from "../scripts/update-kv.js";
 import { readRelayBonusMs } from "../src/api/node-filter.js";
 import { parseLandingColos } from "../src/utils/landing.js";
+import { runPayloadWithEnv } from "./helpers/payload-env.js";
 
 // PR #29 Mode 1 审计跟进（F2/F3/U1/U2/U3 + F1 文档）：
 // B1 本地源容错、B2 配置校验、B3 国家过滤别名、B4 丢弃 IPv6 计数、B5 探测抛错容错。
 
 async function makeTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), "psg-audit-"));
-}
-
-// buildUpdatePayload 场景对进程环境变量的隔离：显式给出预期结果所需的
-// CN_PENDING_MAX / ALLOW_RELAY，跑完在 finally 里恢复原值（含原值未设置时删除）。
-// 否则以 CN_PENDING_MAX=0 或 ALLOW_RELAY=0 启动 npm test 时，B2/B7/B9 的断言会被外层环境带偏。
-async function runPayloadWithEnv(payloadOptions, { pendingMax = "500", allowRelay = "1" } = {}) {
-  const prevPendingMax = process.env.CN_PENDING_MAX;
-  const prevAllowRelay = process.env.ALLOW_RELAY;
-  try {
-    process.env.CN_PENDING_MAX = pendingMax;
-    process.env.ALLOW_RELAY = allowRelay;
-    return await buildUpdatePayload(payloadOptions);
-  } finally {
-    if (prevPendingMax === undefined) delete process.env.CN_PENDING_MAX;
-    else process.env.CN_PENDING_MAX = prevPendingMax;
-    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
-    else process.env.ALLOW_RELAY = prevAllowRelay;
-  }
 }
 
 test("B1：一个好文件 + 一个截断 .gz → 好文件候选保留，skippedFiles 有 1 条", async () => {
