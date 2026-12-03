@@ -148,6 +148,9 @@ test("B4：parseScrape 丢弃的 IPv6 行数计入该源 health（droppedIpv6）
   assert.equal(countDroppedIpv6Lines("2001:db8::1 #US\n"), 1);
   assert.equal(countDroppedIpv6Lines("2001:db8::1#US\n"), 1);
   assert.equal(countDroppedIpv6Lines("1.1.1.1\n2001:db8::1#US\n2.2.2.2\n"), 1);
+  // IPv4:port 不是 IPv6：去注释后 1.1.1.1:443 也不能计入
+  assert.equal(countDroppedIpv6Lines("1.1.1.1:443#US\n"), 0);
+  assert.equal(countDroppedIpv6Lines("1.1.1.1:443\n"), 0);
   // 收录行为不变：带注释的 IPv6 行仍不收录
   assert.deepEqual(parseScrape("2001:db8::1#US\n1.1.1.1\n", "s").map((c) => c.address), ["1.1.1.1"]);
   const { candidates, sourceHealth } = await collectCandidatesWithHealth({
