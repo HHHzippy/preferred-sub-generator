@@ -140,21 +140,22 @@
 |---|---|
 | `name` | 源名称；以 `cmliu` 或 `relay-` 开头的视为反代源 |
 | `url` | 远程地址（与 `dir` / `file` 二选一） |
-| `dir` / `file` | 仓库内的本地目录 / 文件；目录会读取全部 `.txt` / `.csv` / `.gz` |
+| `dir` / `file` | 仓库内的本地目录 / 文件；目录会读取全部 `.txt` / `.csv` / `.gz`；单个坏文件只跳过并记进该源健康，目录不存在或没有可读文件时该源记 `ok:false` |
 | `type` | `text`、`csv`、`scrape`（从任意文本中提取 IP）；缺省时按扩展名判断 |
 | `cidrSamples` | 每个 CIDR 抽样的 IP 数 |
 | `minSpeed` | CSV 源的速度下限 |
 | `cfOnly` | 只保留落在 Cloudflare 官方 IPv4 段内的 IP |
 | `repo` | 只在这个仓库（`owner/name`）启用，Fork 自动跳过；用于作者自建的私有接口 |
 | `relay` / `relayOnly` | 反代源；`relayOnly` 会剔除混入的 Cloudflare 官方段 IP |
-| `country` | 只保留注释中带该国家代码的行（如 `#US`） |
+| `country` | 只保留注释中带该国家代码的行（如 `#US`）；`US` 同时认 `USA`、`UNITED STATES`、`美国` |
 | `ports` | 只保留这些端口（未写端口的按 443） |
 
 处理规则：
 
 - 普通源（非反代）在 GitHub Actions 上做美国初筛：用 `VLESS_HOST` / `VLESS_SNI`（缺省 `speed.cloudflare.com`）作 SNI 请求 `/cdn-cgi/trace`，要求 2xx 且带 `cf-ray`，每个 IP 测全部 TLS 端口，通过的按地址聚合进 `BEST_IPS`。
 - `cmliu*` 反代源在美国大多连不上，跳过初筛直接进 `CN_PENDING_IPS`。
-- `relay-*` 源在美国测 443 的 trace，存活且落地在 `SUB_LANDING` 内的按「西海岸优先、再按延迟」排在 `CN_PENDING_IPS` 前面。
+- `relay-*` 源在美国测 443 的 trace（SNI 优先用 `VLESS_SNI`，没配用 `VLESS_HOST`），存活且落地在 `SUB_LANDING` 内的按「西海岸优先、再按延迟」排在 `CN_PENDING_IPS` 前面。
+- `scrape` 源丢弃的 IPv6 行数记进该源健康的 `droppedIpv6`（只计数，不影响收录）；`1.1.1.1:443` 这类 IPv4:port 不计入。
 - 只有国内实测通过的待验证 IP 才会进入订阅。
 
 ## 脚本
