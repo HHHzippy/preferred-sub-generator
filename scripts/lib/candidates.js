@@ -238,9 +238,12 @@ export function parseScrape(text, source) {
 
 // parseScrape 丢弃的 IPv6 行数：含至少一个 IPv6 token 的行数（该行 IPv6 未被收录）。
 // 只计数、不改收录逻辑；调用方记进该源 health 的 droppedIpv6。
+// 先去行尾注释再分词：#US 这类标签也在 # 后，2001:db8::1#US 不去注释的话
+// 整个 token 含 #，isIPv6 拒绝，漏计。
 export function countDroppedIpv6Lines(text) {
   let count = 0;
-  for (const line of String(text || "").split(/\r?\n/)) {
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = stripComment(raw);
     const dropped = line.split(/[\s,;]+/).some((token) => {
       if (!token) return false;
       if (isIPv6(token)) return true;
