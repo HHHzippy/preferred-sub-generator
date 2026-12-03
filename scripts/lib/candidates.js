@@ -1,5 +1,21 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 function stripComment(line) {
   return line.split("#")[0].trim();
+}
+
+// 仓库根目录：本地源（source.dir / source.file）一律按它解析，和 remote.json 的
+// 锚定方式一致，不依赖 process.cwd()。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+function resolveLocalPath(value) {
+  const raw = String(value || "");
+  return path.isAbsolute(raw) ? raw : path.join(ROOT, raw);
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 const DEFAULT_CIDR_SAMPLES = 4;
@@ -383,12 +399,36 @@ async function readLocalFile(path) {
 }
 
 // 本地源：file 指向单个文件；dir 指向文件夹，读里面所有 .txt/.csv/.gz（手机网页直接上传 FOFA 导出即可）
+// 容错：单个坏文件只跳过并记进 skippedFiles，不拖垮整源；全部坏了才抛错（源记 ok:false）。
+// 目录不存在 → "dir missing"，目录里没有 .txt/.csv/.gz → "dir empty"。
+// source.dir / source.file 一律按仓库 ROOT 解析，不依赖 process.cwd()。
 async function readLocalSource(source) {
-  if (source.file) return readLocalFile(source.file);
+  if (source.file) {
+    return { text: await readLocalFile(resolveLocalPath(source.file)), skippedFiles: [] };
+  }
   const { readdir } = await import("node:fs/promises");
-  const names = (await readdir(source.dir).catch(() => [])).filter((name) => /\.(txt|csv|gz)$/i.test(name)).sort();
-  const texts = await Promise.all(names.map((name) => readLocalFile(`${source.dir}/${name}`)));
-  return texts.join("\n");
+  const dir = resolveLocalPath(source.dir);
+  let names;
+  try {
+    names = (await readdir(dir)).filter((name) => /\.(txt|csv|gz)$/i.test(name)).sort();
+  } catch (error) {
+    throw new Error(`dir missing: ${source.dir} (${error.message})`);
+  }
+  if (names.length === 0) throw new Error(`dir empty: ${source.dir}`);
+  const settled = await Promise.allSettled(
+    names.map((name) => readLocalFile(path.join(dir, name))),
+  );
+  const texts = [];
+  const skippedFiles = [];
+  for (let i = 0; i < settled.length; i += 1) {
+    const entry = settled[i];
+    if (entry.status === "fulfilled") texts.push(entry.value);
+    else skippedFiles.push({ file: names[i], error: entry.reason?.message || String(entry.reason) });
+  }
+  if (texts.length === 0) {
+    throw new Error(`all local files failed: ${skippedFiles.map((item) => `${item.file}: ${item.error}`).join("; ")}`);
+  }
+  return { text: texts.join("\n"), skippedFiles };
 }
 
 async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
@@ -405,9 +445,16 @@ async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
   try {
     let body;
     let status = 200;
+    let skippedFiles = [];
     if (file) {
       // 仓库内文件或文件夹（如 sources/relay/fofa/，FOFA 导出的 CSV 直接传进去）
-      body = await (typeof source.readFileImpl === "function" ? source.readFileImpl(file) : readLocalSource(source));
+      if (typeof source.readFileImpl === "function") {
+        body = await source.readFileImpl(file);
+      } else {
+        const local = await readLocalSource(source);
+        body = local.text;
+        skippedFiles = local.skippedFiles;
+      }
     } else {
       // P0-1: 单源超时，挂掉的源不拖死整轮抓取；signal 透传给 fetchImpl，mock 忽略多余参数也不会炸
       const signal = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(DEFAULT_SOURCE_TIMEOUT_MS) : undefined;
@@ -439,7 +486,14 @@ async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
 
     parsed = applySourceFilters(parsed, source);
     return {
-      health: { name: sourceName, ok: true, status, candidates: parsed.length, ms: Date.now() - startedAt },
+      health: {
+        name: sourceName,
+        ok: true,
+        status,
+        candidates: parsed.length,
+        ms: Date.now() - startedAt,
+        ...(file ? { skippedFiles } : {}),
+      },
       candidates: parsed,
     };
   } catch (error) {
