@@ -177,6 +177,19 @@ function previousFallbackCount(previousStatus) {
   return Number.isFinite(count) && count > 0 ? count : 0;
 }
 
+// 待验证池上限 CN_PENDING_MAX：空/未设 → 500；非负整数 → 原值，上限 2000；
+// 0 → 明确关闭待验证池（pending 池为空）；负数、小数、非数字 → 500 并 warn 一行。
+export function readPendingMax(env = process.env) {
+  const raw = env.CN_PENDING_MAX;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return 500;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    console.warn(`CN_PENDING_MAX 无效值 "${raw}"，已回退为 500`);
+    return 500;
+  }
+  return Math.min(n, 2000);
+}
+
 // 社区反代源：IP 多为 Oracle/AWS 等中转，只对国内来源开放
 export function isRelaySource(source) {
   return /^(cmliu|relay-)/.test(String(source || ""));
@@ -312,7 +325,7 @@ export async function buildUpdatePayload({
   // 反代 IP 大多只对国内来源开放，美国扫描机几乎都连不上。没过美国初筛的社区源 IPv4
   // 放进待国内验证池 CN_PENDING_IPS，由 china-probe 用国内三网探针验证；
   // 订阅只纳入其中国内实测 ok 的，未验证的永不进订阅。
-  const pendingLimit = Number(process.env.CN_PENDING_MAX) || 500;
+  const pendingLimit = readPendingMax(process.env);
   const pendingCn = [];
   if (process.env.ALLOW_RELAY !== "0") {
     const passed = new Set(nextBestIps.map((item) => item.address));
