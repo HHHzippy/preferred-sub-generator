@@ -5,6 +5,7 @@ import { formatEdgeNodeName } from "../src/utils/colo.js";
 import { isAllowedLanding, resolveLanding } from "../src/utils/landing.js";
 import { getPortsForSecurity } from "../src/utils/ports.js";
 import { checkCandidates } from "./lib/check.js";
+import { relayCheckHost } from "./lib/node-host.js";
 import { collectCandidatesWithHealth, filterSourcesForRepo, isIPv6 } from "./lib/candidates.js";
 import { downloadSpeed } from "./lib/speed.js";
 import { runAlertStage } from "./lib/alert.js";
@@ -274,20 +275,28 @@ export async function buildUpdatePayload({
   });
   console.log(`US prefilter done: ${checked.length} reachable in ${Math.round((Date.now() - startedAt) / 1000)}s`);
   // 美国反代池：同一套 trace 检查（要求 cf-ray，能拿到落地机房），只用来决定谁进国内待验证池
+  // relay 验证用客户端真实发出的 SNI（VLESS_SNI，未配则 VLESS_HOST），与国内探针一致；
+  // 官方 IP 的美国初筛继续用上面的 checkParams（nodeHost，VLESS_HOST 优先），不动。
+  // relayCheckHost 在这里运行时读 process.env：CLI 入口已先调 applyInstanceConfig()
+  // 注入 instance.json 的值，读到的才是生效值；日志只打 host 来源，不打域名本身。
+  const relayHost = relayCheckHost(process.env);
+  const relayHostSource = String(process.env.VLESS_SNI || "").trim()
+    ? "VLESS_SNI"
+    : (String(process.env.VLESS_HOST || "").trim() ? "VLESS_HOST" : "default");
   const relayUsCandidates = process.env.ALLOW_RELAY === "0"
     ? []
     : candidates.filter((candidate) => isUsCheckableRelay(candidate.source) && /^\d+\.\d+\.\d+\.\d+$/.test(candidate.address));
   const relayChecked = relayUsCandidates.length
     ? await checkCandidates(relayUsCandidates, [443], {
       checkOne,
-      checkOptions: checkParams,
+      checkOptions: { ...checkParams, host: relayHost },
       requireCfRay: true,
       allowTcpOnly: false,
       concurrency: Number(process.env.CHECK_CONCURRENCY) || 64,
     })
     : [];
   const relayRanked = rankRelayChecked(aggregateCheckedResults(relayChecked), landing);
-  console.log(`US relay check: ${relayUsCandidates.length} candidates, ${relayChecked.length} alive, ${relayRanked.length} in landing`);
+  console.log(`US relay check: ${relayUsCandidates.length} candidates, ${relayChecked.length} alive, ${relayRanked.length} in landing, host from ${relayHostSource}`);
   const allAggregated = aggregateCheckedResults(checked);
   let aggregated = allAggregated.slice(0, poolLimit);
   // 手动置顶（manual.txt）是你在国内确认能用的 IP/域名：美国扫描机连不上也保留（标记未过审），
