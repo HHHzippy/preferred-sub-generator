@@ -361,16 +361,23 @@ async function readResponseText(response, maxBytes) {
   return new TextDecoder().decode(merged);
 }
 
+// 国家别名：US 同时认 US、USA、UNITED STATES、美国；其他国家码保持原逻辑。
+const COUNTRY_ALIASES = {
+  US: ["US", "USA", "UNITED STATES", "美国"],
+};
+
 // 反代源按国家标签筛：只留 `IP:端口#US...` 这类注释里带目标国家代码的行（zip.cm.edu.kg / countrymerge 格式）
 export function filterLinesByCountry(text, country) {
   const code = String(country || "").trim().toUpperCase();
   if (!code) return String(text || "");
-  const re = new RegExp(`(^|[^A-Z])${code}([^A-Z]|$)`);
+  const tokens = [...new Set([code, ...(COUNTRY_ALIASES[code] || [])])];
   return String(text || "")
     .split(/\r?\n/)
     .filter((line) => {
       const hash = line.indexOf("#");
-      return hash >= 0 && re.test(line.slice(hash + 1).toUpperCase());
+      if (hash < 0) return false;
+      const comment = line.slice(hash + 1).toUpperCase();
+      return tokens.some((token) => new RegExp(`(^|[^A-Z])${escapeRegExp(token)}([^A-Z]|$)`).test(comment));
     })
     .join("\n");
 }
