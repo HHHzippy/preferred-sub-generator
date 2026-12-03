@@ -200,8 +200,7 @@ export function readRelayBonusMs(env = {}) {
   const raw = env.SUB_RELAY_BONUS_MS;
   if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_RELAY_BONUS_MS;
   const n = Number(raw);
-  // 负数/非法 → 60；上限 200。Worker 端不打日志（避免刷日志），
-  // 生效值只在 /status 或 Update 侧可见。
+  // 负数/非法 → 60，上限 200，静默回落（Worker 端不打日志，避免刷日志）。
   if (!Number.isFinite(n) || n < 0) return DEFAULT_RELAY_BONUS_MS;
   return Math.min(n, MAX_RELAY_BONUS_MS);
 }
