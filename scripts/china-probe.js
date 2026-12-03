@@ -14,16 +14,15 @@ import { buildVerifiedSnapshot, CN_COMMUNITY_KEY, CN_VERIFIED_KEY, mergeSnapshot
 import { adaptBudget, API_BASE, cnLocations, gpHeaders, ispFromNetwork, ispFromProbe, readRemainingCredits } from "./lib/globalping.js";
 import { NON_TLS_PORTS } from "../src/utils/ports.js";
 import { httpResultToCheck } from "./china-host-check.js";
+import { relayCheckHost } from "./lib/node-host.js";
 import { isAllowedLanding, resolveLanding } from "../src/utils/landing.js";
+
+// relayCheckHost 的实现在 ./lib/node-host.js，这里继续对外 export，
+// 旧引用（measurementBody 默认参数等）不断。
+export { relayCheckHost };
 
 export function probeMode(env = process.env) {
   return String(env.CN_PROBE_MODE || "").trim().toLowerCase() === "ping" ? "ping" : "http";
-}
-
-// 反代 IP 验证用的 SNI/Host：优先你的节点域名，没配就用 speed.cloudflare.com（能回 trace 就说明转发到了 CF）
-// 运行时再读：instance.json 里的 VLESS_HOST 由 applyInstanceConfig 在启动后注入
-export function relayCheckHost(env = process.env) {
-  return String(env.VLESS_SNI || env.VLESS_HOST || "").trim() || "speed.cloudflare.com";
 }
 
 export const CN_PROBE_KEY = "CN_PROBE_FEEDBACK";
