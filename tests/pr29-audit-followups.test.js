@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { collectCandidatesWithHealth, countDroppedIpv6Lines, filterLinesByCountry } from "../scripts/lib/candidates.js";
+import { collectCandidatesWithHealth, countDroppedIpv6Lines, filterLinesByCountry, parseScrape } from "../scripts/lib/candidates.js";
 import { checkCandidates } from "../scripts/lib/check.js";
 import { relayCheckHost } from "../scripts/lib/node-host.js";
 import { relayCheckHost as relayCheckHostFromProbe } from "../scripts/china-probe.js";
@@ -17,6 +17,24 @@ import { parseLandingColos } from "../src/utils/landing.js";
 
 async function makeTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), "psg-audit-"));
+}
+
+// buildUpdatePayload 场景对进程环境变量的隔离：显式给出预期结果所需的
+// CN_PENDING_MAX / ALLOW_RELAY，跑完在 finally 里恢复原值（含原值未设置时删除）。
+// 否则以 CN_PENDING_MAX=0 或 ALLOW_RELAY=0 启动 npm test 时，B2/B7/B9 的断言会被外层环境带偏。
+async function runPayloadWithEnv(payloadOptions, { pendingMax = "500", allowRelay = "1" } = {}) {
+  const prevPendingMax = process.env.CN_PENDING_MAX;
+  const prevAllowRelay = process.env.ALLOW_RELAY;
+  try {
+    process.env.CN_PENDING_MAX = pendingMax;
+    process.env.ALLOW_RELAY = allowRelay;
+    return await buildUpdatePayload(payloadOptions);
+  } finally {
+    if (prevPendingMax === undefined) delete process.env.CN_PENDING_MAX;
+    else process.env.CN_PENDING_MAX = prevPendingMax;
+    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
+    else process.env.ALLOW_RELAY = prevAllowRelay;
+  }
 }
 
 test("B1：一个好文件 + 一个截断 .gz → 好文件候选保留，skippedFiles 有 1 条", async () => {
@@ -87,6 +105,7 @@ test("B2：readPendingMax 校验 CN_PENDING_MAX", () => {
 
 test("B2：CN_PENDING_MAX=0 → 待验证池为空；=3 → 池只留 3 条", async () => {
   const prev = process.env.CN_PENDING_MAX;
+  const prevAllowRelay = process.env.ALLOW_RELAY;
   const run = async () => buildUpdatePayload({
     nodeConfig: { sni: "example.com", host: "example.com", security: "tls" },
     manualText: Array.from({ length: 25 }, (_, i) => `1.1.1.${i + 1}`).join("\n"),
@@ -97,6 +116,7 @@ test("B2：CN_PENDING_MAX=0 → 待验证池为空；=3 → 池只留 3 条", as
     downloadSpeedImpl: async () => null,
   });
   try {
+    process.env.ALLOW_RELAY = "1"; // 本场景不测 relay 开关，显式启用，免得外层 ALLOW_RELAY=0 带偏
     process.env.CN_PENDING_MAX = "0";
     const closed = await run();
     assert.deepEqual(JSON.parse(closed.CN_PENDING_IPS), []);
@@ -107,6 +127,8 @@ test("B2：CN_PENDING_MAX=0 → 待验证池为空；=3 → 池只留 3 条", as
   } finally {
     if (prev === undefined) delete process.env.CN_PENDING_MAX;
     else process.env.CN_PENDING_MAX = prev;
+    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
+    else process.env.ALLOW_RELAY = prevAllowRelay;
   }
 });
 
@@ -139,6 +161,12 @@ test("B3：filterLinesByCountry 认 #USA、#美国、#US，不误收 #AUS", () =
 test("B4：parseScrape 丢弃的 IPv6 行数计入该源 health（droppedIpv6），收录逻辑不变", async () => {
   assert.equal(countDroppedIpv6Lines("1.1.1.1\n2001:db8::1\n2.2.2.2\n2606:4700:4700::1111\n"), 2);
   assert.equal(countDroppedIpv6Lines("1.1.1.1\n2.2.2.2\n"), 0);
+  // 行尾注释：#US 前有空格 / 无空格都要计入
+  assert.equal(countDroppedIpv6Lines("2001:db8::1 #US\n"), 1);
+  assert.equal(countDroppedIpv6Lines("2001:db8::1#US\n"), 1);
+  assert.equal(countDroppedIpv6Lines("1.1.1.1\n2001:db8::1#US\n2.2.2.2\n"), 1);
+  // 收录行为不变：带注释的 IPv6 行仍不收录
+  assert.deepEqual(parseScrape("2001:db8::1#US\n1.1.1.1\n", "s").map((c) => c.address), ["1.1.1.1"]);
   const { candidates, sourceHealth } = await collectCandidatesWithHealth({
     remoteSources: [{ name: "scrape-v6", url: "https://s.example/list", type: "scrape" }],
     fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => "1.1.1.1\n2001:db8::1\n2.2.2.2\n2606:4700:4700::1111\n" }),
@@ -167,8 +195,8 @@ test("B5：checkOne 抛错 → checkCandidates 正常返回，其余结果不丢
   assert.equal(result.unreachable, 1);
 });
 
-test("B7 回归：美国死的 relay 不进 pending（F1 未定前行为不变）", async () => {
-  const payload = await buildUpdatePayload({
+function b7PayloadOptions() {
+  return {
     nodeConfig: { sni: "example.com", host: "example.com", security: "tls" },
     manualText: Array.from({ length: 25 }, (_, i) => `1.1.1.${i + 1}`).join("\n"),
     remoteSources: [{ name: "relay-us-zip", url: "https://zip.example/all.txt", relay: true, country: "US", ports: [443] }],
@@ -180,9 +208,29 @@ test("B7 回归：美国死的 relay 不进 pending（F1 未定前行为不变�
       return { latency: 20, colo: "LAX", edgeVerified: true };
     },
     downloadSpeedImpl: async () => null,
-  });
+  };
+}
+
+test("B7 回归：美国死的 relay 不进 pending（F1 未定前行为不变）", async () => {
+  const payload = await runPayloadWithEnv(b7PayloadOptions());
   const pending = JSON.parse(payload.CN_PENDING_IPS);
   assert.deepEqual(pending.map((n) => n.address), ["9.9.9.1"]);
+});
+
+test("B7：外层 CN_PENDING_MAX=0 / ALLOW_RELAY=0 不影响 buildUpdatePayload 场景", async () => {
+  const prevPendingMax = process.env.CN_PENDING_MAX;
+  const prevAllowRelay = process.env.ALLOW_RELAY;
+  try {
+    process.env.CN_PENDING_MAX = "0";
+    process.env.ALLOW_RELAY = "0";
+    const payload = await runPayloadWithEnv(b7PayloadOptions());
+    assert.deepEqual(JSON.parse(payload.CN_PENDING_IPS).map((n) => n.address), ["9.9.9.1"]);
+  } finally {
+    if (prevPendingMax === undefined) delete process.env.CN_PENDING_MAX;
+    else process.env.CN_PENDING_MAX = prevPendingMax;
+    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
+    else process.env.ALLOW_RELAY = prevAllowRelay;
+  }
 });
 
 // B9：relay 验证 host 统一用客户端真实 SNI（VLESS_SNI，未配则 VLESS_HOST）；
@@ -203,12 +251,16 @@ test("B9：relayCheckHost 在共用模块里，china-probe.js 继续对外 expor
 async function runWithHostCapture({ sni, host }) {
   const prevSni = process.env.VLESS_SNI;
   const prevHost = process.env.VLESS_HOST;
+  const prevPendingMax = process.env.CN_PENDING_MAX;
+  const prevAllowRelay = process.env.ALLOW_RELAY;
   const firstHost = new Map();
   try {
     if (sni === undefined) delete process.env.VLESS_SNI;
     else process.env.VLESS_SNI = sni;
     if (host === undefined) delete process.env.VLESS_HOST;
     else process.env.VLESS_HOST = host;
+    process.env.CN_PENDING_MAX = "500";
+    process.env.ALLOW_RELAY = "1";
     await buildUpdatePayload({
       nodeConfig: { sni: sni ?? "", host: host ?? "", security: "tls" },
       manualText: "1.1.1.1",
@@ -226,6 +278,10 @@ async function runWithHostCapture({ sni, host }) {
     else process.env.VLESS_SNI = prevSni;
     if (prevHost === undefined) delete process.env.VLESS_HOST;
     else process.env.VLESS_HOST = prevHost;
+    if (prevPendingMax === undefined) delete process.env.CN_PENDING_MAX;
+    else process.env.CN_PENDING_MAX = prevPendingMax;
+    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
+    else process.env.ALLOW_RELAY = prevAllowRelay;
   }
   return firstHost;
 }
