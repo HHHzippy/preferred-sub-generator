@@ -246,10 +246,13 @@ export function countDroppedIpv6Lines(text) {
     const line = stripComment(raw);
     const dropped = line.split(/[\s,;]+/).some((token) => {
       if (!token) return false;
+      // IPv4:port 不是 IPv6：isIPv6 只看冒号和字符集，会把 1.1.1.1:443 误判为 IPv6。
+      if (isIPv4(token)) return false;
+      const host = token.replace(/:(\d{1,5})$/, "");
+      if (host !== token && isIPv4(host)) return false;
       if (isIPv6(token)) return true;
       // 带端口的 [v6]:port 或 v6:port 形式也算丢弃的 IPv6
-      const portStripped = token.replace(/:(\d{1,5})$/, "");
-      return portStripped !== token && isIPv6(portStripped);
+      return host !== token && isIPv6(host);
     });
     if (dropped) count += 1;
   }
