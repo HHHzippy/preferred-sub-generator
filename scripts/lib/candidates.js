@@ -1,5 +1,21 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 function stripComment(line) {
   return line.split("#")[0].trim();
+}
+
+// 仓库根目录：本地源（source.dir / source.file）一律按它解析，和 remote.json 的
+// 锚定方式一致，不依赖 process.cwd()。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+function resolveLocalPath(value) {
+  const raw = String(value || "");
+  return path.isAbsolute(raw) ? raw : path.join(ROOT, raw);
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 const DEFAULT_CIDR_SAMPLES = 4;
@@ -207,6 +223,7 @@ function parseText(text, source, maxCidrSamples = DEFAULT_CIDR_SAMPLES) {
 }
 
 // 网页 / 任意 JSON：直接把正文里出现的 IPv4 全抠出来（wetest 表格、vps789 三网 JSON 之类）
+// IPv6 不收录：只计数，不改收录逻辑（见 countDroppedIpv6Lines）。
 const IPV4_RE = /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g;
 export function parseScrape(text, source) {
   const seen = new Set();
@@ -217,6 +234,29 @@ export function parseScrape(text, source) {
     out.push({ address, port: null, source });
   }
   return out;
+}
+
+// parseScrape 丢弃的 IPv6 行数：含至少一个 IPv6 token 的行数（该行 IPv6 未被收录）。
+// 只计数、不改收录逻辑；调用方记进该源 health 的 droppedIpv6。
+// 先去行尾注释再分词：#US 这类标签也在 # 后，2001:db8::1#US 不去注释的话
+// 整个 token 含 #，isIPv6 拒绝，漏计。
+export function countDroppedIpv6Lines(text) {
+  let count = 0;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = stripComment(raw);
+    const dropped = line.split(/[\s,;]+/).some((token) => {
+      if (!token) return false;
+      // IPv4:port 不是 IPv6：isIPv6 只看冒号和字符集，会把 1.1.1.1:443 误判为 IPv6。
+      if (isIPv4(token)) return false;
+      const host = token.replace(/:(\d{1,5})$/, "");
+      if (host !== token && isIPv4(host)) return false;
+      if (isIPv6(token)) return true;
+      // 带端口的 [v6]:port 或 v6:port 形式也算丢弃的 IPv6
+      return host !== token && isIPv6(host);
+    });
+    if (dropped) count += 1;
+  }
+  return count;
 }
 
 function findHeaderIndex(header, names) {
@@ -345,16 +385,23 @@ async function readResponseText(response, maxBytes) {
   return new TextDecoder().decode(merged);
 }
 
+// 国家别名：US 同时认 US、USA、UNITED STATES、美国；其他国家码保持原逻辑。
+const COUNTRY_ALIASES = {
+  US: ["US", "USA", "UNITED STATES", "美国"],
+};
+
 // 反代源按国家标签筛：只留 `IP:端口#US...` 这类注释里带目标国家代码的行（zip.cm.edu.kg / countrymerge 格式）
 export function filterLinesByCountry(text, country) {
   const code = String(country || "").trim().toUpperCase();
   if (!code) return String(text || "");
-  const re = new RegExp(`(^|[^A-Z])${code}([^A-Z]|$)`);
+  const tokens = [...new Set([code, ...(COUNTRY_ALIASES[code] || [])])];
   return String(text || "")
     .split(/\r?\n/)
     .filter((line) => {
       const hash = line.indexOf("#");
-      return hash >= 0 && re.test(line.slice(hash + 1).toUpperCase());
+      if (hash < 0) return false;
+      const comment = line.slice(hash + 1).toUpperCase();
+      return tokens.some((token) => new RegExp(`(^|[^A-Z])${escapeRegExp(token)}([^A-Z]|$)`).test(comment));
     })
     .join("\n");
 }
@@ -383,12 +430,36 @@ async function readLocalFile(path) {
 }
 
 // 本地源：file 指向单个文件；dir 指向文件夹，读里面所有 .txt/.csv/.gz（手机网页直接上传 FOFA 导出即可）
+// 容错：单个坏文件只跳过并记进 skippedFiles，不拖垮整源；全部坏了才抛错（源记 ok:false）。
+// 目录不存在 → "dir missing"，目录里没有 .txt/.csv/.gz → "dir empty"。
+// source.dir / source.file 一律按仓库 ROOT 解析，不依赖 process.cwd()。
 async function readLocalSource(source) {
-  if (source.file) return readLocalFile(source.file);
+  if (source.file) {
+    return { text: await readLocalFile(resolveLocalPath(source.file)), skippedFiles: [] };
+  }
   const { readdir } = await import("node:fs/promises");
-  const names = (await readdir(source.dir).catch(() => [])).filter((name) => /\.(txt|csv|gz)$/i.test(name)).sort();
-  const texts = await Promise.all(names.map((name) => readLocalFile(`${source.dir}/${name}`)));
-  return texts.join("\n");
+  const dir = resolveLocalPath(source.dir);
+  let names;
+  try {
+    names = (await readdir(dir)).filter((name) => /\.(txt|csv|gz)$/i.test(name)).sort();
+  } catch (error) {
+    throw new Error(`dir missing: ${source.dir} (${error.message})`);
+  }
+  if (names.length === 0) throw new Error(`dir empty: ${source.dir}`);
+  const settled = await Promise.allSettled(
+    names.map((name) => readLocalFile(path.join(dir, name))),
+  );
+  const texts = [];
+  const skippedFiles = [];
+  for (let i = 0; i < settled.length; i += 1) {
+    const entry = settled[i];
+    if (entry.status === "fulfilled") texts.push(entry.value);
+    else skippedFiles.push({ file: names[i], error: entry.reason?.message || String(entry.reason) });
+  }
+  if (texts.length === 0) {
+    throw new Error(`all local files failed: ${skippedFiles.map((item) => `${item.file}: ${item.error}`).join("; ")}`);
+  }
+  return { text: texts.join("\n"), skippedFiles };
 }
 
 async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
@@ -405,9 +476,16 @@ async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
   try {
     let body;
     let status = 200;
+    let skippedFiles = [];
     if (file) {
       // 仓库内文件或文件夹（如 sources/relay/fofa/，FOFA 导出的 CSV 直接传进去）
-      body = await (typeof source.readFileImpl === "function" ? source.readFileImpl(file) : readLocalSource(source));
+      if (typeof source.readFileImpl === "function") {
+        body = await source.readFileImpl(file);
+      } else {
+        const local = await readLocalSource(source);
+        body = local.text;
+        skippedFiles = local.skippedFiles;
+      }
     } else {
       // P0-1: 单源超时，挂掉的源不拖死整轮抓取；signal 透传给 fetchImpl，mock 忽略多余参数也不会炸
       const signal = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(DEFAULT_SOURCE_TIMEOUT_MS) : undefined;
@@ -423,9 +501,11 @@ async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
     const minSpeed = typeof source === "object" && source.minSpeed ? Number(source.minSpeed) : DEFAULT_CSV_MIN_SPEED;
     const sourceType = getSourceType(source, url);
     let parsed;
+    let droppedIpv6 = 0;
 
     if (sourceType === "scrape") {
       parsed = parseScrape(body, sourceName);
+      droppedIpv6 = countDroppedIpv6Lines(body);
     } else if (sourceType === "csv") {
       const remarkColumn = typeof source === "object" && typeof source.remarkColumn === "number" ? source.remarkColumn : undefined;
       parsed = parseCsv(body, sourceName, minSpeed, { remarkColumn });
@@ -439,7 +519,15 @@ async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
 
     parsed = applySourceFilters(parsed, source);
     return {
-      health: { name: sourceName, ok: true, status, candidates: parsed.length, ms: Date.now() - startedAt },
+      health: {
+        name: sourceName,
+        ok: true,
+        status,
+        candidates: parsed.length,
+        ms: Date.now() - startedAt,
+        ...(file ? { skippedFiles } : {}),
+        ...(sourceType === "scrape" ? { droppedIpv6 } : {}),
+      },
       candidates: parsed,
     };
   } catch (error) {

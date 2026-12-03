@@ -195,11 +195,14 @@ const PINNED_SOURCES = new Set(["edge-manual", "pinned"]);
 // 反代 IP（relay-* / cmliu 源）国内实测通过时排序加分：联通 5G 上官方 104 段常不通，
 // 美国反代出口跟着反代走（实测落洛杉矶），对 AI 站更稳。SUB_RELAY_BONUS_MS=0 关掉。
 const DEFAULT_RELAY_BONUS_MS = 60;
+const MAX_RELAY_BONUS_MS = 200;
 export function readRelayBonusMs(env = {}) {
   const raw = env.SUB_RELAY_BONUS_MS;
   if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_RELAY_BONUS_MS;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_RELAY_BONUS_MS;
+  // 负数/非法 → 60，上限 200，静默回落（Worker 端不打日志，避免刷日志）。
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_RELAY_BONUS_MS;
+  return Math.min(n, MAX_RELAY_BONUS_MS);
 }
 export function isRelayNode(node) {
   return /^(cmliu|relay-)/.test(String(node?.source || ""));

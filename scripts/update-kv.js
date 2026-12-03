@@ -5,6 +5,7 @@ import { formatEdgeNodeName } from "../src/utils/colo.js";
 import { isAllowedLanding, resolveLanding } from "../src/utils/landing.js";
 import { getPortsForSecurity } from "../src/utils/ports.js";
 import { checkCandidates } from "./lib/check.js";
+import { relayCheckHost } from "./lib/node-host.js";
 import { collectCandidatesWithHealth, filterSourcesForRepo, isIPv6 } from "./lib/candidates.js";
 import { downloadSpeed } from "./lib/speed.js";
 import { runAlertStage } from "./lib/alert.js";
@@ -177,6 +178,19 @@ function previousFallbackCount(previousStatus) {
   return Number.isFinite(count) && count > 0 ? count : 0;
 }
 
+// 待验证池上限 CN_PENDING_MAX：空/未设 → 500；非负整数 → 原值，上限 2000；
+// 0 → 明确关闭待验证池（pending 池为空）；负数、小数、非数字 → 500 并 warn 一行。
+export function readPendingMax(env = process.env) {
+  const raw = env.CN_PENDING_MAX;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return 500;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    console.warn(`CN_PENDING_MAX 无效值 "${raw}"，已回退为 500`);
+    return 500;
+  }
+  return Math.min(n, 2000);
+}
+
 // 社区反代源：IP 多为 Oracle/AWS 等中转，只对国内来源开放
 export function isRelaySource(source) {
   return /^(cmliu|relay-)/.test(String(source || ""));
@@ -261,20 +275,28 @@ export async function buildUpdatePayload({
   });
   console.log(`US prefilter done: ${checked.length} reachable in ${Math.round((Date.now() - startedAt) / 1000)}s`);
   // 美国反代池：同一套 trace 检查（要求 cf-ray，能拿到落地机房），只用来决定谁进国内待验证池
+  // relay 验证用客户端真实发出的 SNI（VLESS_SNI，未配则 VLESS_HOST），与国内探针一致；
+  // 官方 IP 的美国初筛继续用上面的 checkParams（nodeHost，VLESS_HOST 优先），不动。
+  // relayCheckHost 在这里运行时读 process.env：CLI 入口已先调 applyInstanceConfig()
+  // 注入 instance.json 的值，读到的才是生效值；日志只打 host 来源，不打域名本身。
+  const relayHost = relayCheckHost(process.env);
+  const relayHostSource = String(process.env.VLESS_SNI || "").trim()
+    ? "VLESS_SNI"
+    : (String(process.env.VLESS_HOST || "").trim() ? "VLESS_HOST" : "default");
   const relayUsCandidates = process.env.ALLOW_RELAY === "0"
     ? []
     : candidates.filter((candidate) => isUsCheckableRelay(candidate.source) && /^\d+\.\d+\.\d+\.\d+$/.test(candidate.address));
   const relayChecked = relayUsCandidates.length
     ? await checkCandidates(relayUsCandidates, [443], {
       checkOne,
-      checkOptions: checkParams,
+      checkOptions: { ...checkParams, host: relayHost },
       requireCfRay: true,
       allowTcpOnly: false,
       concurrency: Number(process.env.CHECK_CONCURRENCY) || 64,
     })
     : [];
   const relayRanked = rankRelayChecked(aggregateCheckedResults(relayChecked), landing);
-  console.log(`US relay check: ${relayUsCandidates.length} candidates, ${relayChecked.length} alive, ${relayRanked.length} in landing`);
+  console.log(`US relay check: ${relayUsCandidates.length} candidates, ${relayChecked.length} alive, ${relayRanked.length} in landing, host from ${relayHostSource}`);
   const allAggregated = aggregateCheckedResults(checked);
   let aggregated = allAggregated.slice(0, poolLimit);
   // 手动置顶（manual.txt）是你在国内确认能用的 IP/域名：美国扫描机连不上也保留（标记未过审），
@@ -309,10 +331,10 @@ export async function buildUpdatePayload({
     source: item.source,
     jitter: jitterByAddress.has(item.address) ? jitterByAddress.get(item.address) : null,
   }));
-  // 反代 IP 大多只对国内来源开放，美国扫描机几乎都连不上。没过美国初筛的社区源 IPv4
-  // 放进待国内验证池 CN_PENDING_IPS，由 china-probe 用国内三网探针验证；
+  // 待验证池 CN_PENDING_IPS：cmliu 等“美国连不上”的源直接进池（美国初筛测不通不代表国内不通）；
+  // relay-* 源须过美国初筛（/cdn-cgi/trace 拿到 cf-ray）+ 落地白名单才进池。
   // 订阅只纳入其中国内实测 ok 的，未验证的永不进订阅。
-  const pendingLimit = Number(process.env.CN_PENDING_MAX) || 500;
+  const pendingLimit = readPendingMax(process.env);
   const pendingCn = [];
   if (process.env.ALLOW_RELAY !== "0") {
     const passed = new Set(nextBestIps.map((item) => item.address));

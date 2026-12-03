@@ -153,6 +153,9 @@ export async function checkCandidates(candidates, ports, { checkOne = checkEdge,
   const sampleCount = Math.max(1, Math.floor(Number(jitterSamples) || 1));
   const results = [];
   let cursor = 0;
+  // checkOne 抛错按不可达处理并计数，不让整轮 Promise.all 失败；
+  // 计数挂在返回数组的 unreachable 属性上（调用方可读，JSON 序列化时不带出）。
+  let unreachable = 0;
 
   async function checkTaskSamples(task) {
     const latencies = [];
@@ -170,7 +173,13 @@ export async function checkCandidates(candidates, ports, { checkOne = checkEdge,
     while (cursor < tasks.length) {
       const task = tasks[cursor];
       cursor += 1;
-      const checked = await checkTaskSamples(task);
+      let checked = null;
+      try {
+        checked = await checkTaskSamples(task);
+      } catch {
+        unreachable += 1;
+        continue;
+      }
       if (checked) {
         if (requireCfRay && !checked.edgeVerified && !allowTcpOnly) continue;
         results.push({ ...task, ...checked });
@@ -179,7 +188,7 @@ export async function checkCandidates(candidates, ports, { checkOne = checkEdge,
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
-  return results.sort((a, b) => {
+  const sorted = results.sort((a, b) => {
     // 优先按带宽(speed)降序：有带宽数据的排前面，带宽高的优先
     // 无 speed 的回退按延迟升序，保持对 text/json 源的兼容
     const aSpeed = a.speed == null ? null : (Number.isFinite(Number(a.speed)) ? Number(a.speed) : null);
@@ -192,4 +201,8 @@ export async function checkCandidates(candidates, ports, { checkOne = checkEdge,
     // 都无带宽或带宽相同时，按延迟升序
     return a.latency - b.latency;
   });
+  // 计数挂在返回数组的 unreachable 属性上（调用方可读；设为不可枚举，
+  // 既有 deepStrictEqual 断言不受影响，JSON 序列化时也不带出）。
+  Object.defineProperty(sorted, "unreachable", { value: unreachable, enumerable: false });
+  return sorted;
 }

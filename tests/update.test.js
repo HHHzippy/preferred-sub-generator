@@ -4,6 +4,7 @@ import { checkCandidates, parseCfRayColo } from "../scripts/lib/check.js";
 import { collectCandidates, collectCandidatesWithHealth, expandIPv4Cidr, expandIPv6Cidr, parseCandidate, parseCsv, uniqueCandidates } from "../scripts/lib/candidates.js";
 import { deleteKvValue, readKvValue, writeKvValue } from "../scripts/lib/kv.js";
 import { aggregateCheckedResults, buildUpdatePayload } from "../scripts/update-kv.js";
+import { runPayloadWithEnv } from "./helpers/payload-env.js";
 
 test("parse candidates from IP, host:port and URL", () => {
   assert.deepEqual(parseCandidate("1.1.1.1"), { address: "1.1.1.1", port: null });
@@ -254,20 +255,24 @@ test("build update payload caps pool size by poolLimit", async () => {
   assert.deepEqual(bestIps.map((item) => item.address), ["1.1.1.1", "1.1.1.2", "1.1.1.3"]);
 });
 
-test("build update payload records speed when CSV source provides bandwidth", async () => {
+function csvSpeedPayloadOptions() {
   const csv = [
     "IP地址,端口,回源端口,TLS,数据中心,地区,城市,TCP延迟(ms),速度(MB/s)",
     "141.147.162.204,443,443,true,NRT,Asia Pacific,Tokyo,73,11.59",
     "130.61.203.115,443,443,true,FRA,Europe,Frankfurt,195,5.0",
   ].join("\n");
-  const payload = await buildUpdatePayload({
+  return {
     nodeConfig: { sni: "example.com", host: "example.com", security: "tls" },
     remoteSources: [{ name: "csv", url: "https://source.example/addressescsv.csv", type: "csv", minSpeed: 0 }],
     checkOne: async (address) => ({ latency: 50, colo: "NRT", edgeVerified: true }),
     downloadSpeedImpl: async () => null,
     fetchImpl: async () => new Response(csv),
     now: new Date("2026-06-03T00:00:00.000Z"),
-  });
+  };
+}
+
+test("build update payload records speed when CSV source provides bandwidth", async () => {
+  const payload = await runPayloadWithEnv(csvSpeedPayloadOptions());
   const bestIps = JSON.parse(payload.BEST_IPS);
   const status = JSON.parse(payload.STATUS);
 
@@ -276,6 +281,22 @@ test("build update payload records speed when CSV source provides bandwidth", as
   assert.equal(bestIps[0].speed, 11.59);
   assert.equal(bestIps[1].speed, 5.0);
   assert.equal(status.averageSpeed, 8); // (11.59 + 5.0) / 2 ≈ 8.3 → 8
+});
+
+test("外层 CN_PENDING_MAX=0 / ALLOW_RELAY=0 不影响 CSV 带宽场景", async () => {
+  const prevPendingMax = process.env.CN_PENDING_MAX;
+  const prevAllowRelay = process.env.ALLOW_RELAY;
+  try {
+    process.env.CN_PENDING_MAX = "0";
+    process.env.ALLOW_RELAY = "0";
+    const payload = await runPayloadWithEnv(csvSpeedPayloadOptions());
+    assert.deepEqual(JSON.parse(payload.BEST_IPS).map((item) => item.address), ["141.147.162.204", "130.61.203.115"]);
+  } finally {
+    if (prevPendingMax === undefined) delete process.env.CN_PENDING_MAX;
+    else process.env.CN_PENDING_MAX = prevPendingMax;
+    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
+    else process.env.ALLOW_RELAY = prevAllowRelay;
+  }
 });
 
 test("P2-10 build update payload writes measured bandwidth over CSV speed", async () => {  const seen = [];

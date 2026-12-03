@@ -5,8 +5,25 @@ import { buildUpdatePayload, isRelaySource, isUsCheckableRelay, rankRelayChecked
 import { pickTargets } from "../scripts/china-probe.js";
 import { readRelayBonusMs, selectVerifiedNodes } from "../src/api/node-filter.js";
 import { parseLandingColos } from "../src/utils/landing.js";
+import { runPayloadWithEnv } from "./helpers/payload-env.js";
 
 const US = parseLandingColos("US");
+
+function relayPendingPayloadOptions() {
+  return {
+    nodeConfig: { sni: "example.com", host: "example.com", security: "tls" },
+    manualText: Array.from({ length: 25 }, (_, i) => `1.1.1.${i + 1}`).join("\n"),
+    remoteSources: [{ name: "relay-us-zip", url: "https://zip.example/all.txt", relay: true, country: "US", ports: [443] }],
+    fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => "9.9.9.1:443#US\n9.9.9.2:443#US\n9.9.9.3:443#US" }),
+    landing: US,
+    checkOne: async (address) => {
+      if (address === "9.9.9.2") return null; // 死的
+      if (address === "9.9.9.3") return { latency: 10, colo: "HKG", edgeVerified: true }; // 落地不符
+      return { latency: 20, colo: "LAX", edgeVerified: true };
+    },
+    downloadSpeedImpl: async () => null,
+  };
+}
 
 test("filterLinesByCountry 只留国家标签匹配的行", () => {
   const text = "1.2.3.4:443#US 洛杉矶\n5.6.7.8:443#HK\n9.9.9.9:443#RUS\n10.0.0.1:443\n11.0.0.1:443#us-west";
@@ -71,26 +88,29 @@ test("rankRelayChecked：落地白名单外剔除，西海岸优先，再按延�
 });
 
 test("buildUpdatePayload：美国反代过 trace 进待验证池，不进 BEST_IPS", async () => {
-  const fetchImpl = async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => "9.9.9.1:443#US\n9.9.9.2:443#US\n9.9.9.3:443#US" });
-  const payload = await buildUpdatePayload({
-    nodeConfig: { sni: "example.com", host: "example.com", security: "tls" },
-    manualText: Array.from({ length: 25 }, (_, i) => `1.1.1.${i + 1}`).join("\n"),
-    remoteSources: [{ name: "relay-us-zip", url: "https://zip.example/all.txt", relay: true, country: "US", ports: [443] }],
-    fetchImpl,
-    landing: US,
-    checkOne: async (address) => {
-      if (address === "9.9.9.2") return null; // 死的
-      if (address === "9.9.9.3") return { latency: 10, colo: "HKG", edgeVerified: true }; // 落地不符
-      return { latency: 20, colo: "LAX", edgeVerified: true };
-    },
-    downloadSpeedImpl: async () => null,
-  });
+  const payload = await runPayloadWithEnv(relayPendingPayloadOptions());
   const best = JSON.parse(payload.BEST_IPS).map((n) => n.address);
   const pending = JSON.parse(payload.CN_PENDING_IPS);
   assert.equal(best.includes("9.9.9.1"), false);
   assert.deepEqual(pending.map((n) => [n.address, n.colo, n.source]), [["9.9.9.1", "LAX", "relay-us-zip"]]);
   assert.equal(pending[0].pendingCn, true);
   assert.deepEqual(JSON.parse(payload.STATUS).relayUs, { candidates: 3, alive: 2, inLanding: 1 });
+});
+
+test("外层 CN_PENDING_MAX=0 / ALLOW_RELAY=0 不影响 buildUpdatePayload 场景", async () => {
+  const prevPendingMax = process.env.CN_PENDING_MAX;
+  const prevAllowRelay = process.env.ALLOW_RELAY;
+  try {
+    process.env.CN_PENDING_MAX = "0";
+    process.env.ALLOW_RELAY = "0";
+    const payload = await runPayloadWithEnv(relayPendingPayloadOptions());
+    assert.deepEqual(JSON.parse(payload.CN_PENDING_IPS).map((n) => n.address), ["9.9.9.1"]);
+  } finally {
+    if (prevPendingMax === undefined) delete process.env.CN_PENDING_MAX;
+    else process.env.CN_PENDING_MAX = prevPendingMax;
+    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
+    else process.env.ALLOW_RELAY = prevAllowRelay;
+  }
 });
 
 test("pickTargets：没测过的美国反代每轮有固定额度，并按 HTTPS 验证", () => {
