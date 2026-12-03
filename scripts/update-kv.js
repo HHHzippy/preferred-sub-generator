@@ -322,8 +322,8 @@ export async function buildUpdatePayload({
     source: item.source,
     jitter: jitterByAddress.has(item.address) ? jitterByAddress.get(item.address) : null,
   }));
-  // 反代 IP 大多只对国内来源开放，美国扫描机几乎都连不上。没过美国初筛的社区源 IPv4
-  // 放进待国内验证池 CN_PENDING_IPS，由 china-probe 用国内三网探针验证；
+  // 待验证池 CN_PENDING_IPS：cmliu 等“美国连不上”的源直接进池（美国初筛测不通不代表国内不通）；
+  // relay-* 源须过美国初筛（/cdn-cgi/trace 拿到 cf-ray）+ 落地白名单才进池。
   // 订阅只纳入其中国内实测 ok 的，未验证的永不进订阅。
   const pendingLimit = readPendingMax(process.env);
   const pendingCn = [];
