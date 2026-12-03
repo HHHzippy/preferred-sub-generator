@@ -5,26 +5,9 @@ import { buildUpdatePayload, isRelaySource, isUsCheckableRelay, rankRelayChecked
 import { pickTargets } from "../scripts/china-probe.js";
 import { readRelayBonusMs, selectVerifiedNodes } from "../src/api/node-filter.js";
 import { parseLandingColos } from "../src/utils/landing.js";
+import { runPayloadWithEnv } from "./helpers/payload-env.js";
 
 const US = parseLandingColos("US");
-
-// buildUpdatePayload 场景对进程环境变量的隔离：显式给出预期结果所需的
-// CN_PENDING_MAX / ALLOW_RELAY，跑完在 finally 里恢复原值（含原值未设置时删除）。
-// 否则以 CN_PENDING_MAX=0 或 ALLOW_RELAY=0 启动 npm test 时，本文件的断言会被外层环境带偏。
-async function runPayloadWithEnv(payloadOptions, { pendingMax = "500", allowRelay = "1" } = {}) {
-  const prevPendingMax = process.env.CN_PENDING_MAX;
-  const prevAllowRelay = process.env.ALLOW_RELAY;
-  try {
-    process.env.CN_PENDING_MAX = pendingMax;
-    process.env.ALLOW_RELAY = allowRelay;
-    return await buildUpdatePayload(payloadOptions);
-  } finally {
-    if (prevPendingMax === undefined) delete process.env.CN_PENDING_MAX;
-    else process.env.CN_PENDING_MAX = prevPendingMax;
-    if (prevAllowRelay === undefined) delete process.env.ALLOW_RELAY;
-    else process.env.ALLOW_RELAY = prevAllowRelay;
-  }
-}
 
 function relayPendingPayloadOptions() {
   return {
