@@ -144,7 +144,7 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 |---|---|---|
 | `SUB_DEFAULT_ISP` | 订阅默认按哪个运营商的实测排序；China Probe 会把它写进 KV，Pages 端自动读取 | `CU` / `CT` / `CM` |
 | `CHECK_HOSTS` | 你 edgetunnel 实际用的域名，逗号分隔（最多 20 个）。开启域名体检和 IP × 域名组合测 | `a.example.com,b.example.com` |
-| `VLESS_HOST` | 美国初筛和国内 HTTPS 实测用的 SNI，填你的主节点域名。不填时初筛用 `speed.cloudflare.com` | `a.example.com` |
+| `VLESS_HOST` | 官方 IP 初筛与国内实测用的 SNI，填你的主节点域名；反代 IP 的验证优先用 `VLESS_SNI`，没配才用它。不填时初筛用 `speed.cloudflare.com` | `a.example.com` |
 | `SUB_LANDING` | 只要国内入口落在这些 Cloudflare 机房的节点。可写 `US` / `ASIA` / `EU` 或三字码 | `US`、`LAX,SJC,SEA` |
 
 > `SUB_LANDING` 的意义：edgetunnel 访问非 Cloudflare 托管站点时，出口就在入口落地的机房。想要美国出口（例如访问 AI 服务），填 `US`。
@@ -169,7 +169,7 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 | 名称 | 用于 | 默认 | 作用 |
 |---|---|---|---|
 | `PAGES_PROJECT` | Deploy、Host Check | `preferred-sub-generator` | Pages 项目名 |
-| `VLESS_SNI` | Update、Probe、Host Check | 空 | 与 `VLESS_HOST` 二选一，作为探测 SNI 的备选 |
+| `VLESS_SNI` | Update、Probe、Host Check | 空 | 反代 IP 验证优先用的 SNI（客户端真实发出的那个）；没配时用 `VLESS_HOST`；官方 IP 初筛仍优先用 `VLESS_HOST` |
 | `VLESS_SECURITY` | Update | `tls` | 设为非 `tls` 时初筛改测非 TLS 端口 |
 | `SUB_DOMAIN` | Host Check | 空 | 未配置节点域名时，体检这个域名（否则体检 `<PAGES_PROJECT>.pages.dev`） |
 | `CN_PROBE_BUDGET` | Probe | 有 token 120，无 token 60 | 每轮国内实测的 IP 数；会按 Globalping 剩余额度自动下调 |
@@ -177,7 +177,7 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 | `CN_COMBO_TOP` | Host Check | `10` | 每轮做 IP × 域名组合测的 IP 数，`0` 关闭 |
 | `SUB_ROTATE_HOSTS` | Host Check | 空 | `1`：直接订阅时，节点 host/SNI 轮换为该运营商未被墙的 `CHECK_HOSTS`（域名须绑在同一个 edgetunnel 上；对 `sub://` 无效） |
 | `ALLOW_RELAY` | Update | 放行 | `0`：远程源里的 IPv4 只保留 Cloudflare 官方段，不收社区反代 IP，也不建美国反代池 |
-| `CN_PENDING_MAX` | Update | `500` | 待国内验证的反代池上限（美国反代排前面） |
+| `CN_PENDING_MAX` | Update | `500` | 待国内验证的反代池上限（美国反代排前面）；`0` 关闭待验证池，负数 / 小数 / 非数字回退为 500，上限 2000 |
 | `EDGE_BLACKLIST` | Update | 空 | 额外拉黑的网段，逗号分隔 CIDR |
 | `PUBLIC_CN_VERIFIED` | Probe | 空 | `1`：公开 `/cn-verified`（只含 IP、端口、延迟、成功率、机房） |
 | `COMMUNITY_POOL_URL` | Probe | 空 | 别人公开的 `/cn-verified` 地址，用于冷启动；永远排在自己的数据之后 |
@@ -202,7 +202,7 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 | `SUB_READ_TOKEN` | 空 | 只读 token（`?t=` 或 `Authorization: Bearer`），用于订阅类接口 |
 | `SUB_TOKEN` | 空 | 管理 token，用于 `/health/full`、`/api/template`、`/api/ip-feedback` 等；也可以用 `/setup.html` 存进 KV |
 | `SETUP_CODE` | 空 | 开启网页设置管理 token 所需的设置码（至少 8 位） |
-| `SUB_RELAY_BONUS_MS` | `60` | 反代 IP（`relay-*`、`cmliu*` 源）国内实测通过时的排序加分（ms），`0` 关闭 |
+| `SUB_RELAY_BONUS_MS` | `60` | 反代 IP（`relay-*`、`cmliu*` 源）国内实测通过时的排序加分（ms），`0` 关闭；负数 / 非法回退为 60，上限 200 |
 | `SUB_LANDING` | 跟随 Actions | 落地白名单；不填时使用 China Probe 写入 KV 的那份 |
 | `SUB_DEFAULT_ISP` | 跟随 Actions | 默认运营商；不填时使用 China Probe 写入 KV 的那份 |
 | `SUB_VERIFIED_DAYS` | `3` | 只采信最近几天的国内实测 |
@@ -260,7 +260,7 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 
 官方段在部分网络（如联通 5G）上经常不通，美国反代 IP 的出口跟着反代走，访问 AI 服务更稳。数据来自 `sources/edge/remote.json` 里的 `relay-us-*` 源和仓库内 `sources/relay/fofa/` 目录（FOFA 导出原样上传即可）。
 
-流程：Update 在美国用你的域名测 trace，活着且落地合格的进入待验证池（西海岸优先）→ China Probe 国内三网验证 → 只有国内实测通过的才进订阅。
+流程：Update 在美国用反代验证的 SNI（优先 `VLESS_SNI`，没配用 `VLESS_HOST`）测 trace，活着且落地合格的进入待验证池（西海岸优先）；cmliu 等在美国连不上的源跳过初筛、直接进待验证池 → China Probe 国内三网验证 → 只有国内实测通过的才进订阅。
 
 详见 [docs/relay-us.md](docs/relay-us.md)，包括手机上每月更新 FOFA 数据的步骤。
 
