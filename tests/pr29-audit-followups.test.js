@@ -6,6 +6,8 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { collectCandidatesWithHealth, countDroppedIpv6Lines, filterLinesByCountry } from "../scripts/lib/candidates.js";
 import { checkCandidates } from "../scripts/lib/check.js";
+import { relayCheckHost } from "../scripts/lib/node-host.js";
+import { relayCheckHost as relayCheckHostFromProbe } from "../scripts/china-probe.js";
 import { buildUpdatePayload, readPendingMax } from "../scripts/update-kv.js";
 import { readRelayBonusMs } from "../src/api/node-filter.js";
 import { parseLandingColos } from "../src/utils/landing.js";
@@ -181,4 +183,63 @@ test("B7 回归：美国死的 relay 不进 pending（F1 未定前行为不变�
   });
   const pending = JSON.parse(payload.CN_PENDING_IPS);
   assert.deepEqual(pending.map((n) => n.address), ["9.9.9.1"]);
+});
+
+// B9：relay 验证 host 统一用客户端真实 SNI（VLESS_SNI，未配则 VLESS_HOST）；
+// 官方 IP 的美国初筛继续用 nodeHost（VLESS_HOST 优先），不动。
+// 轮次是顺序执行的（主初筛 → relay 初筛 → 抖动复测），所以每个地址首次被
+// checkOne 调用时的 host 就是该地址所属那轮的 host。
+
+test("B9：relayCheckHost 在共用模块里，china-probe.js 继续对外 export", () => {
+  assert.equal(relayCheckHost({ VLESS_SNI: "sni.example.com", VLESS_HOST: "host.example.com" }), "sni.example.com");
+  assert.equal(relayCheckHost({ VLESS_HOST: "host.example.com" }), "host.example.com");
+  assert.equal(relayCheckHost({}), "speed.cloudflare.com");
+  assert.equal(relayCheckHost({ VLESS_SNI: "  ", VLESS_HOST: "host.example.com" }), "host.example.com");
+  // 旧引用不断：china-probe.js 的 re-export 与共用模块行为一致
+  assert.equal(relayCheckHostFromProbe({ VLESS_SNI: "sni.example.com", VLESS_HOST: "host.example.com" }), "sni.example.com");
+  assert.equal(relayCheckHostFromProbe({}), "speed.cloudflare.com");
+});
+
+async function runWithHostCapture({ sni, host }) {
+  const prevSni = process.env.VLESS_SNI;
+  const prevHost = process.env.VLESS_HOST;
+  const firstHost = new Map();
+  try {
+    if (sni === undefined) delete process.env.VLESS_SNI;
+    else process.env.VLESS_SNI = sni;
+    if (host === undefined) delete process.env.VLESS_HOST;
+    else process.env.VLESS_HOST = host;
+    await buildUpdatePayload({
+      nodeConfig: { sni: sni ?? "", host: host ?? "", security: "tls" },
+      manualText: "1.1.1.1",
+      remoteSources: [{ name: "relay-us-zip", url: "https://zip.example/all.txt", relay: true, country: "US", ports: [443] }],
+      fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => "9.9.9.1:443#US\n9.9.9.2:443#US" }),
+      landing: parseLandingColos("US"),
+      checkOne: async (address, _port, options) => {
+        if (!firstHost.has(address)) firstHost.set(address, options?.host);
+        return { latency: 20, colo: "LAX", edgeVerified: true };
+      },
+      downloadSpeedImpl: async () => null,
+    });
+  } finally {
+    if (prevSni === undefined) delete process.env.VLESS_SNI;
+    else process.env.VLESS_SNI = prevSni;
+    if (prevHost === undefined) delete process.env.VLESS_HOST;
+    else process.env.VLESS_HOST = prevHost;
+  }
+  return firstHost;
+}
+
+test("B9：VLESS_SNI 与 VLESS_HOST 不同时，relay 初筛收 SNI、主初筛收 HOST", async () => {
+  const firstHost = await runWithHostCapture({ sni: "sni.example.com", host: "host.example.com" });
+  assert.equal(firstHost.get("9.9.9.1"), "sni.example.com");
+  assert.equal(firstHost.get("9.9.9.2"), "sni.example.com");
+  assert.equal(firstHost.get("1.1.1.1"), "host.example.com");
+});
+
+test("B9：只有 VLESS_HOST 时，relay 初筛与主初筛收到的都是 HOST", async () => {
+  const firstHost = await runWithHostCapture({ sni: undefined, host: "host.example.com" });
+  assert.equal(firstHost.get("9.9.9.1"), "host.example.com");
+  assert.equal(firstHost.get("9.9.9.2"), "host.example.com");
+  assert.equal(firstHost.get("1.1.1.1"), "host.example.com");
 });
