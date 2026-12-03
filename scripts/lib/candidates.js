@@ -223,6 +223,7 @@ function parseText(text, source, maxCidrSamples = DEFAULT_CIDR_SAMPLES) {
 }
 
 // 网页 / 任意 JSON：直接把正文里出现的 IPv4 全抠出来（wetest 表格、vps789 三网 JSON 之类）
+// IPv6 不收录：只计数，不改收录逻辑（见 countDroppedIpv6Lines）。
 const IPV4_RE = /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g;
 export function parseScrape(text, source) {
   const seen = new Set();
@@ -233,6 +234,23 @@ export function parseScrape(text, source) {
     out.push({ address, port: null, source });
   }
   return out;
+}
+
+// parseScrape 丢弃的 IPv6 行数：含至少一个 IPv6 token 的行数（该行 IPv6 未被收录）。
+// 只计数、不改收录逻辑；调用方记进该源 health 的 droppedIpv6。
+export function countDroppedIpv6Lines(text) {
+  let count = 0;
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const dropped = line.split(/[\s,;]+/).some((token) => {
+      if (!token) return false;
+      if (isIPv6(token)) return true;
+      // 带端口的 [v6]:port 或 v6:port 形式也算丢弃的 IPv6
+      const portStripped = token.replace(/:(\d{1,5})$/, "");
+      return portStripped !== token && isIPv6(portStripped);
+    });
+    if (dropped) count += 1;
+  }
+  return count;
 }
 
 function findHeaderIndex(header, names) {
@@ -477,9 +495,11 @@ async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
     const minSpeed = typeof source === "object" && source.minSpeed ? Number(source.minSpeed) : DEFAULT_CSV_MIN_SPEED;
     const sourceType = getSourceType(source, url);
     let parsed;
+    let droppedIpv6 = 0;
 
     if (sourceType === "scrape") {
       parsed = parseScrape(body, sourceName);
+      droppedIpv6 = countDroppedIpv6Lines(body);
     } else if (sourceType === "csv") {
       const remarkColumn = typeof source === "object" && typeof source.remarkColumn === "number" ? source.remarkColumn : undefined;
       parsed = parseCsv(body, sourceName, minSpeed, { remarkColumn });
@@ -500,6 +520,7 @@ async function fetchRemoteSource(source, { fetchImpl, maxSourceBytes }) {
         candidates: parsed.length,
         ms: Date.now() - startedAt,
         ...(file ? { skippedFiles } : {}),
+        ...(sourceType === "scrape" ? { droppedIpv6 } : {}),
       },
       candidates: parsed,
     };
