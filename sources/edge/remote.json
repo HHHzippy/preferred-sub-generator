@@ -159,6 +159,16 @@
     "dir": "sources/relay/ipdb"
   },
   {
+    "name": "relay-us-quake",
+    "type": "scrape",
+    "relay": true,
+    "ports": [
+      443
+    ],
+    "relayOnly": true,
+    "dir": "sources/relay/quake"
+  },
+  {
     "name": "relay-us-fission",
     "url": "https://raw.githubusercontent.com/LeilaoMi/CloudflareCDNFission/main/output/ips.txt",
     "type": "scrape",
