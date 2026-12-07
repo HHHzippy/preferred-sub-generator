@@ -259,11 +259,11 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 
 ## 美国反代池
 
-官方段在部分网络（如联通 5G）上经常不通，美国反代 IP 的出口跟着反代走，访问 AI 服务更稳。数据来自 `sources/edge/remote.json` 里的 `relay-us-*` 源和仓库内 `sources/relay/fofa/` 目录（FOFA 导出原样上传即可）。
+官方段在部分网络（如联通 5G）上经常不通，美国反代 IP 的出口跟着反代走，访问 AI 服务更稳。数据来自 `sources/edge/remote.json` 里的 `relay-us-*` 源和仓库内 `sources/relay/` 下的 fofa、netlas、quake、ipdb 四个目录（导出文件原样上传即可）。
 
 流程：Update 在美国用反代验证的 SNI（优先 `VLESS_SNI`，没配用 `VLESS_HOST`）测 trace，活着且落地合格的进入待验证池（西海岸优先）；cmliu 等在美国连不上的源跳过初筛、直接进待验证池 → China Probe 国内三网验证 → 只有国内实测通过的才进订阅。
 
-详见 [docs/relay-us.md](docs/relay-us.md)，包括手机上每月更新 FOFA 数据的步骤。
+详见 [docs/relay-us.md](docs/relay-us.md)，包括 FOFA / Netlas / Quake / IPDB 的查询语句和手机上更新数据的步骤。
 
 ## 手机实测
 

@@ -16,8 +16,8 @@
 | `relay-us-cmliu-dns` | `ProxyIP.US.CMLiussss.net` 的 A 记录（经 dns.google 解析） |
 | `relay-us-fofa` | 仓库内 `sources/relay/fofa/` 目录，读取其中全部 `.txt` / `.csv` / `.gz` |
 | `relay-us-netlas` | 仓库内 `sources/relay/netlas/` 目录，Netlas（海外测绘平台）导出，格式同上 |
-| `relay-us-ipdb` | IPDB BestProxy 快照 `sources/relay/ipdb/2026-12-06.txt`（合并去重 729 个，含 #US 5 个 + 自扫美国 6 个），一行一个 IP，默认 443 端口，仓库 Update 按 /cdn-cgi/trace 初筛 + 国内实测自动淘汰 |
-| `relay-us-quake` | 360 Quake 实测快照 `sources/relay/quake/2026-12-06.txt`（实测去重 8274 个，未实名只能看结果、导出按钮点不了），一行一个 IP，默认 443，仓库 Update 自筛 |
+| `relay-us-ipdb` | 仓库内 `sources/relay/ipdb/` 目录，IPDB BestProxy 快照（2026-12-06 版合并去重 729 个，含 #US 5 个 + 自扫美国 6 个），一行一个 IP，默认 443 端口，仓库 Update 按 /cdn-cgi/trace 初筛 + 国内实测自动淘汰 |
+| `relay-us-quake` | 仓库内 `sources/relay/quake/` 目录，360 Quake 实测快照（2026-12-06 版去重 8274 个，未实名只能看结果、导出按钮点不了），一行一个 IP，默认 443，仓库 Update 自筛 |
 | `relay-us-fission` | [CloudflareCDNFission](https://github.com/LeilaoMi/CloudflareCDNFission) 每天自动采集的 `output/ips.txt`（Netlas 切片 + 同 IP 域名裂变，已剔除官方段），只在本仓库启用 |
 
 所有 `relay-*` 源都会剔除混入的 Cloudflare 官方段 IP，只保留 443 端口的 IPv4。设 Actions 变量 `ALLOW_RELAY=0` 可整体关闭。
@@ -33,8 +33,10 @@
 1. 打开 fofa.info，搜索：
 
    ```text
-   server=="cloudflare" && port=="443" && header=="Forbidden" && country=="US" && asn!="13335" && asn!="209242"
+   server=="cloudflare" && port=="443" && header="Forbidden" && country=="US" && asn!="13335" && asn!="209242" && asn!="396982" && asn!="132892" && asn!="202623"
    ```
+
+   注意 `header=` 是单等号（包含）。FOFA 的 `==` 是整个字段完全相等，响应头不可能只有 `Forbidden`，写成 `header==` 会一条都查不到。排除的 ASN：13335、209242、132892、202623 为 Cloudflare 自家，396982 为 Google Cloud。
 
 2. 导出 CSV（免费账号每次最多 2990 行，字段不用裁剪）。
 3. 手机浏览器打开仓库 → `sources/relay/fofa/` → **Add file → Upload files** → 选择刚导出的文件 → **Commit changes**。
@@ -45,9 +47,16 @@
 查询语句（Community 免费版单次最多 200 条，按 IP 段切片导出，例如追加 `AND ip:"64.0.0.0/8"`）：
 
 ```text
-http.headers.server:"cloudflare" AND port:443 AND http.status_code:403 AND geo.country:US AND host_type:ip
+http.headers.server:"cloudflare" AND port:443 AND http.status_code:403 AND geo.country:US AND host_type:ip AND NOT whois.asn.number:(13335 OR 209242 OR 132892 OR 202623 OR 396982)
 ```
 
-导出的 IP 列表放进 `sources/relay/netlas/`，其余流程与 FOFA 相同。注意 Netlas 的 ASN 排除语法不生效，官方段由 Update 自动剔除。
+导出的 IP 列表放进 `sources/relay/netlas/`，其余流程与 FOFA 相同。Netlas 的 ASN 字段是 `whois.asn.number`（写成 `asn:` 不生效）；这段排除若查不到结果，删掉即可，官方段 Update 也会自动剔除。
 
-不更新也能运行：其余四个源由社区自动维护，FOFA 只是额外补充。
+## Quake 与 IPDB 数据
+
+- **Quake**：查询 `port:443 AND country:"United States" AND service.http.server:"cloudflare" AND NOT asn:13335 AND NOT asn:209242 AND NOT asn:132892 AND NOT asn:202623 AND NOT asn:396982`。未实名账号导不出，只能翻页抄；按城市或 ASN 切片可绕开每查询 10 页上限。结果一行一个 IP 放进 `sources/relay/quake/`。
+- **IPDB**：直接下载 ymyuuu/IPDB 的 `BestProxy/proxy.txt`、`bestproxy&country.txt`、`bestproxy.txt`，合并后放进 `sources/relay/ipdb/`。
+
+四个目录（fofa、netlas、quake、ipdb）都按目录读取，新文件以日期命名直接上传，旧文件可删可留。
+
+不更新也能运行：zip、countrymerge、nirevil、cmliu-dns、fission 五个源自动更新，fofa、netlas、quake、ipdb 四个目录只是手动补充。
