@@ -173,6 +173,7 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 | `VLESS_SECURITY` | Update | `tls` | 设为非 `tls` 时初筛改测非 TLS 端口 |
 | `SUB_DOMAIN` | Host Check | 空 | 未配置节点域名时，体检这个域名（否则体检 `<PAGES_PROJECT>.pages.dev`） |
 | `CN_PROBE_BUDGET` | Probe | 有 token 120，无 token 60 | 每轮国内实测的 IP 数；会按 Globalping 剩余额度自动下调 |
+| `CN_PROBE_MIN_GAP_MIN` | Probe | 100 | 定时触发每小时一次，距上一轮不足这么多分钟就跳过（GitHub 常丢定时任务，这样丢一次只晚 1 小时）；手动触发不受限；0 = 每小时都跑 |
 | `CN_PROBE_MODE` | Update、Probe、Host Check | `http` | `http`：HTTPS 请求 `/cdn-cgi/trace`，拿到 trace 才算通并记录落地机房；`ping`：退回 TCP 握手（测不到 SNI 阻断和机房，此时 `SUB_LANDING` 不生效） |
 | `CN_COMBO_TOP` | Host Check | `10` | 每轮做 IP × 域名组合测的 IP 数，`0` 关闭 |
 | `SUB_ROTATE_HOSTS` | Host Check | 空 | `1`：直接订阅时，节点 host/SNI 轮换为该运营商未被墙的 `CHECK_HOSTS`（域名须绑在同一个 edgetunnel 上；对 `sub://` 无效） |
@@ -248,7 +249,7 @@ Clash / Stash 输出里的地区分组按同一规则归类。
 
 1. **只看国内实测。** 只采信最近 3 天（`SUB_VERIFIED_DAYS`）的结果，按 24 小时半衰期衰减；北京时间 20:00–23:00 晚高峰的实测权重 ×1.5。
 2. **手机实测加权。** [cf-termux-pick](https://github.com/LeilaoMi/cf-termux-pick) 回传的结果：WiFi ×1.5，蜂窝网络 ×1.2；出口不在国内（开着 VPN）跑出的结果不收。
-3. **稳定排序分。** 延迟按 20ms 分档；失败率加罚；已知落地机房不在近端（香港、台北、东京、大阪、首尔、新加坡、吉隆坡、曼谷、马尼拉，以及美西 LAX / SJC / SFO / SEA）时加罚 80ms；最近一次成功实测每旧 12 小时加罚 10ms（最多 60ms）。加权后失败多于成功的 IP 直接剔除。
+3. **稳定排序分。** 延迟按 20ms 分档；失败率加罚；已知落地机房不在近端（香港、台北、东京、大阪、首尔、新加坡、吉隆坡、曼谷、马尼拉，以及美西 LAX / SJC / SFO / SEA）时加罚 80ms；最近一次成功实测每旧 12 小时加罚 10ms（最多 60ms）。加权后失败多于成功的 IP 直接剔除。同一档里打平时，依次比国内成功率、样本数、实测延迟，最后才按候选池顺序。
 4. **输出顺序。** 国内实测通过的排最前；新鲜实测不足 `SUB_MIN_NODES` 时，先并入自己的国内快照（排在新鲜实测之后），仍不足再并入社区池（排在最后）；然后是 `sources/edge/manual.txt` 手动置顶；还不足 `SUB_MIN_NODES` 时用过审池按固定顺序补齐。
 5. **落地白名单。** 开了 `SUB_LANDING` 时：落地在白名单外的剔除；没有机房信息的（浏览器测速、旧 TCP 记录）不算实测通过；不再用未实测节点补位。白名单不是硬保证：未实测的手动置顶仍会保留；过滤后一个不剩时退回原候选列表，避免订阅为空。
 6. **按 /24 分配额度。** 每轮国内实测：先测手动置顶和近期通过的 IP；一个 /24 测过 3 个以上 IP 都不通的，只留少量探索额度；有 IP 通过的网段里没测过的 IP 优先。

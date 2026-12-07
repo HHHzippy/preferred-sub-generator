@@ -341,11 +341,34 @@ export function dropUnprovenLanding(entries, landing) {
   });
 }
 
-export async function runChinaProbe({ kv, fetchImpl = fetch, token = "", budget = 60, concurrency = 4, now = new Date(), communityUrl = "", publicVerified = false, defaultIsp = "", phoneUrl = "", mode = "http", landing = null }) {
+// GitHub 的定时任务高峰期常被丢弃：cron 写每 2 小时，实际每天只跑 3 次左右（2026-12 实测）。
+// 改成每小时触发一次、由这里判断离上一轮够不够久，丢掉一次也只晚 1 小时。
+// 手动触发（workflow_dispatch）不受限制。CN_PROBE_MIN_GAP_MIN=0 关闭。
+export const DEFAULT_MIN_GAP_MIN = 100;
+export function readMinGapMs(env = process.env) {
+  const raw = env.CN_PROBE_MIN_GAP_MIN;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_MIN_GAP_MIN * 60000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n * 60000 : DEFAULT_MIN_GAP_MIN * 60000;
+}
+export function shouldSkipRun(state, now, minGapMs) {
+  if (!(minGapMs > 0)) return false;
+  const last = Date.parse(state?.lastRunAt || "");
+  if (!Number.isFinite(last)) return false;
+  const gap = now.getTime() - last;
+  return gap >= 0 && gap < minGapMs;
+}
+
+export async function runChinaProbe({ kv, fetchImpl = fetch, token = "", budget = 60, concurrency = 4, now = new Date(), communityUrl = "", publicVerified = false, defaultIsp = "", phoneUrl = "", mode = "http", landing = null, minGapMs = 0 }) {
   const read = async (key) => {
     const raw = await readKvValue({ ...kv, key, fetchImpl });
     try { return raw ? JSON.parse(raw) : null; } catch { return null; }
   };
+  const state = (await read(STATE_KEY)) || {};
+  if (shouldSkipRun(state, now, minGapMs)) {
+    console.log(`上一轮 ${state.lastRunAt} 距今不足 ${Math.round(minGapMs / 60000)} 分钟，本次跳过`);
+    return { skipped: true, tested: 0, results: 0, ok: 0, rateLimited: false, verified: null };
+  }
   const community = await fetchCommunityPool(communityUrl, { fetchImpl });
   if (community) {
     await writeKvValue({ ...kv, key: CN_COMMUNITY_KEY, value: JSON.stringify(community), fetchImpl });
@@ -358,7 +381,6 @@ export async function runChinaProbe({ kv, fetchImpl = fetch, token = "", budget 
     ...(community?.all || []).map((item) => ({ address: item.address, port: item.port, source: "edge-manual" })),
   ];
   const previous = (await read(CN_PROBE_KEY)) || [];
-  const state = (await read(STATE_KEY)) || {};
   // 先查剩余额度再定本轮测多少个（匿名额度按出口 IP 共享，GitHub runner 上常被别人用掉）
   const remaining = await readRemainingCredits({ fetchImpl, token });
   const effectiveBudget = adaptBudget(budget, remaining, { perTarget: ISP_LOCATIONS.length });
@@ -438,7 +460,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   // CN_PROBE_MODE=ping 退回 TCP 握手；SUB_LANDING=US 只要落美国机房的节点
   const mode = probeMode();
   const landing = resolveLanding(process.env);
-  runChinaProbe({ kv, token, budget, communityUrl, publicVerified, defaultIsp, phoneUrl, mode, landing }).catch((error) => {
+  // 只有定时触发才看间隔；手动触发总是跑
+  const minGapMs = process.env.GITHUB_EVENT_NAME === "schedule" ? readMinGapMs() : 0;
+  runChinaProbe({ kv, token, budget, communityUrl, publicVerified, defaultIsp, phoneUrl, mode, landing, minGapMs }).catch((error) => {
     console.error(`失败: ${error.message}`);
     process.exitCode = 1;
   });

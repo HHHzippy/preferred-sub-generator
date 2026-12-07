@@ -25,7 +25,7 @@
 ## 筛选流程
 
 1. **美国初筛**（Update，每 6 小时）：relay 的美国初筛与国内探针统一按 `VLESS_SNI`（未配则 `VLESS_HOST`，都没有时用 `speed.cloudflare.com`）验证，以该值为 SNI，对每个 IP 的 443 端口请求 `/cdn-cgi/trace`，要求返回 `cf-ray`（说明转发到了 Cloudflare），同时拿到落地机房。落地不在 `SUB_LANDING` 白名单内的丢弃。其余按「西海岸（LAX / SJC / SFO / SEA / PDX）优先，再按延迟」排在待验证池 `CN_PENDING_IPS` 前面（池上限 `CN_PENDING_MAX`，默认 500）。cmliu 等在美国连不上的源不走这步，直接进待验证池。
-2. **国内实测**（China Probe，每 2 小时）：Globalping 三网探针以 HTTPS 请求 `/cdn-cgi/trace`，拿到 trace 且落地合格才算通过。每轮给没测过的美国反代固定 40% 额度；一个 /24 测过 3 个以上 IP 都不通时自动降额。
+2. **国内实测**（China Probe，约每 2 小时；每小时触发、按 `CN_PROBE_MIN_GAP_MIN` 跳过）：Globalping 三网探针以 HTTPS 请求 `/cdn-cgi/trace`，拿到 trace 且落地合格才算通过。每轮给没测过的美国反代固定 40% 额度；一个 /24 测过 3 个以上 IP 都不通时自动降额。
 3. **进入订阅**：只有国内实测通过的反代 IP 才会进订阅，排序时加 `SUB_RELAY_BONUS_MS`（Pages 环境变量，默认 60ms，上限 200ms）。
 
 ## 每月更新 FOFA 数据（手机即可完成）

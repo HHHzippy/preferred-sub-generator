@@ -1,8 +1,10 @@
 name: China Probe (Globalping)
 
 on:
+  # 每小时触发，脚本按 CN_PROBE_MIN_GAP_MIN（默认 100 分钟）自行跳过，实际约 2 小时一轮。
+  # 避开整点/半点：GitHub 高峰期常丢定时任务，原 "30 */2" 实际每天只跑 3 次左右。
   schedule:
-    - cron: "30 */2 * * *"
+    - cron: "13 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -37,6 +39,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GLOBALPING_TOKEN: ${{ secrets.GLOBALPING_TOKEN }}
           CN_PROBE_BUDGET: ${{ vars.CN_PROBE_BUDGET }}
+          CN_PROBE_MIN_GAP_MIN: ${{ vars.CN_PROBE_MIN_GAP_MIN }}
           COMMUNITY_POOL_URL: ${{ vars.COMMUNITY_POOL_URL }}
           PUBLIC_CN_VERIFIED: ${{ vars.PUBLIC_CN_VERIFIED }}
           SUB_DEFAULT_ISP: ${{ vars.SUB_DEFAULT_ISP }}

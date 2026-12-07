@@ -53,12 +53,30 @@ function round(value, digits) {
   return Math.round(value * factor) / factor;
 }
 
-// 有稳定排序分（RTT 分桶 + 远端机房/失败率加罚）时按它排，没有时按 RTT；分数相同保持原序
+// 排序：新鲜实测在前，快照兜底（stale）一律排在新鲜实测之后；
+// 同类里按稳定排序分（RTT 分桶 + 远端机房/失败率加罚 − 反代加分）升序。
+// 分数打平时（同一个 20ms 档）依次比国内成功率、样本数、实测 RTT，最后才保持池顺序（美国延迟）。
+function num(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
 function byRank(a, b) {
+  const sa = a.score?.stale ? 1 : 0;
+  const sb = b.score?.stale ? 1 : 0;
+  if (sa !== sb) return sa - sb;
   const ra = Number(a.score?.rank) - (a.bonus || 0);
   const rb = Number(b.score?.rank) - (b.bonus || 0);
-  if (Number.isFinite(ra) && Number.isFinite(rb) && ra !== rb) return ra - rb;
-  if (Number.isFinite(ra) && Number.isFinite(rb)) return 0;
+  if (Number.isFinite(ra) && Number.isFinite(rb)) {
+    if (ra !== rb) return ra - rb;
+    const okA = num(a.score?.successRate);
+    const okB = num(b.score?.successRate);
+    if (okA !== null && okB !== null && okA !== okB) return okB - okA;
+    const nA = num(a.score?.samples);
+    const nB = num(b.score?.samples);
+    if (nA !== null && nB !== null && nA !== nB) return nB - nA;
+    if (a.rtt !== b.rtt) return a.rtt - b.rtt;
+    return 0;
+  }
   return (a.rtt - (a.bonus || 0)) - (b.rtt - (b.bonus || 0));
 }
 
