@@ -1,7 +1,7 @@
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
-  "X-Robots-Tag": "noindex,nofollow,noarchive",
+  "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet, noai, noimageai",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
 };
