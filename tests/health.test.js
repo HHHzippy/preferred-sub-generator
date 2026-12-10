@@ -31,7 +31,7 @@ test("health returns minimal public ok without config details", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(parsed, { ok: true });
   assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
-  assert.equal(response.headers.get("X-Robots-Tag"), "noindex,nofollow,noarchive");
+  assert.equal(response.headers.get("X-Robots-Tag"), "noindex, nofollow, noarchive, nosnippet, noai, noimageai");
 });
 
 test("health returns minimal public failure when required values are missing", async () => {
