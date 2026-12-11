@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: preferred-sub-generator-cn-kv
+  group: preferred-sub-generator-cn-host
   cancel-in-progress: false
 
 jobs:
