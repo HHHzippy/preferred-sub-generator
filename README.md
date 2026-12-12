@@ -323,13 +323,17 @@ Globalping 的国内探针多在家宽或机房，不等于你的手机线路。
 | 工作流 | 触发 | 北京时间 | 作用 |
 |---|---|---|---|
 | Update Preferred Subscription（`update.yml`） | 定时 + 手动 | 02:00、08:00、14:00、20:00 | 汇总候选源、美国初筛、建待验证反代池，写 KV |
-| China Probe (Globalping)（`china-probe.yml`） | 定时 + 手动 | 每天偶数整点后 30 分（00:30、02:30 … 22:30） | 国内三网实测、合并手机实测、更新国内快照 |
+| China Probe (Globalping)（`china-probe.yml`） | 定时 + 手动 | 每小时（脚本自限约 100 分钟一趟） | 国内三网实测、合并手机实测、更新国内快照 |
 | China Host Check (Globalping)（`china-host.yml`） | 定时 + 手动 | 03:50、09:50、15:50、21:50 | 域名体检、IP × 域名组合测、告警 |
 | Deploy to Cloudflare Pages（`deploy-pages.yml`） | push 到 `main` + 手动 | — | 准备资源并部署 `public/` 与 `functions/` |
 | CI（`ci.yml`） | 每次 push / PR | — | `npm test`、`preflight`、`validate:sources` |
 | Security（`security.yml`） | push 到 `main` / PR | — | gitleaks、semgrep、trivy、zizmor、依赖审查、Biome |
 
-China Probe 与 China Host Check 共用一个并发组，不会同时写 KV。
+China Probe 与 China Host Check 用的是**两个不同的**并发组，各跑各的；两者写同一批 KV key，写入幂等，撞了没事。
+
+> [!IMPORTANT]
+> GitHub 的 `schedule` 只是尽力而为，公共仓库实测命中率 0–15%。所以另配了一个 **Vercel 外部定时器**每 2 小时给这两个工作流打 `workflow_dispatch`。
+> 三网探针、粘性探针、机房分布的实际行为与踩坑记录见 [docs/cn-probe.md](docs/cn-probe.md)，调度细节见 [docs/schedule.md](docs/schedule.md)。
 
 ## 安全
 
@@ -431,6 +435,8 @@ docs/                详细文档
 | [docs/deploy-checklist.md](docs/deploy-checklist.md) | 部署前后检查清单 |
 | [docs/relay-us.md](docs/relay-us.md) | 美国反代池与 FOFA 更新 |
 | [docs/termux.md](docs/termux.md) | 手机 Termux 实测回传 |
+| [docs/cn-probe.md](docs/cn-probe.md) | 国内实测：三网探针定位、粘性探针、机房分布上限 |
+| [docs/schedule.md](docs/schedule.md) | 定时任务：cron 表、fork/60 天两个坑、并发分组 |
 
 ## 免责声明
 
