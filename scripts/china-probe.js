@@ -11,7 +11,7 @@ import { installFetchTimeout } from "./lib/fetch-timeout.js";
 import { applyInstanceConfig } from "./lib/instance-config.js";
 import { readKvValue, writeKvValue } from "./lib/kv.js";
 import { buildVerifiedSnapshot, CN_COMMUNITY_KEY, CN_VERIFIED_KEY, mergeSnapshot } from "../src/api/cn-verified.js";
-import { adaptBudget, API_BASE, cnLocations, gpHeaders, ispFromNetwork, ispFromProbe, readRemainingCredits } from "./lib/globalping.js";
+import { adaptBudget, API_BASE, cnLocations, EXPECTED_ISPS, gpHeaders, ispFromNetwork, ispFromProbe, readRemainingCredits } from "./lib/globalping.js";
 import { NON_TLS_PORTS } from "../src/utils/ports.js";
 import { httpResultToCheck } from "./china-host-check.js";
 import { relayCheckHost } from "./lib/node-host.js";
@@ -28,7 +28,7 @@ export function probeMode(env = process.env) {
 export const CN_PROBE_KEY = "CN_PROBE_FEEDBACK";
 const STATE_KEY = "CN_PROBE_STATE";
 const API = `${API_BASE}/measurements`;
-// 三网各取 1 个家宽探针，按 ASN 定位（见 lib/globalping.js）
+// 三网各取家宽探针，按 ASN 定位（见 lib/globalping.js）；移动给了 9808 + 56041 两个候选
 export const ISP_LOCATIONS = cnLocations();
 const KEEP_MS = 3 * 24 * 3600 * 1000;
 const MAX_ENTRIES = 3000;
@@ -367,7 +367,7 @@ export async function runChinaProbe({ kv, fetchImpl = fetch, token = "", budget 
   const state = (await read(STATE_KEY)) || {};
   if (shouldSkipRun(state, now, minGapMs)) {
     console.log(`上一轮 ${state.lastRunAt} 距今不足 ${Math.round(minGapMs / 60000)} 分钟，本次跳过`);
-    return { skipped: true, tested: 0, results: 0, ok: 0, rateLimited: false, verified: null };
+    return { skipped: true, tested: 0, results: 0, ok: 0, rateLimited: false, verified: null, perIsp: { CT: 0, CU: 0, CM: 0 }, missingIsp: [] };
   }
   const community = await fetchCommunityPool(communityUrl, { fetchImpl });
   if (community) {
@@ -392,9 +392,15 @@ export async function runChinaProbe({ kv, fetchImpl = fetch, token = "", budget 
   let rateLimited = false;
   let index = 0;
   const at = now.toISOString();
-  // 同一轮固定用同一批探针：第一次三网都有结果的测量 id 作为后续测量的 locations，
+  // 同一轮固定用同一批探针：第一次拿到的测量 id 作为后续测量的 locations，
   // 否则 A 在广州测、B 在南京测，RTT 没法比较。探针掉线（422）时退回按 ASN 重新选。
+  //
+  // 2026-12-13 修：原来要求 probesCount >= ISP_LOCATIONS.length，但移动 9808 经常匹配不到，
+  // 三网实测 probesCount 恒为 2 → sticky 永远不赋值 → 每条测量重新随机选探针。
+  // 改成「按运营商去重后够 EXPECTED_ISPS 家就算够」——少一网也比每轮乱换探针好。
   let sticky = null;
+  let stickyIsps = new Set();
+  let missingLogged = false;
   async function worker() {
     while (index < targets.length && !rateLimited) {
       const target = targets[index++];
@@ -405,7 +411,27 @@ export async function runChinaProbe({ kv, fetchImpl = fetch, token = "", budget 
       }
       if (created.rateLimited) { rateLimited = true; break; }
       if (!created.id) { console.log(`  ${target.address} 创建失败 ${created.error}`); continue; }
-      if (!sticky && created.probesCount >= ISP_LOCATIONS.length) sticky = created.id;
+      if (!sticky) {
+        // 只认真正拿到结果的运营商，别把「请求里写了 3 个」当成「测到了 3 网」
+        stickyIsps = new Set();
+        const result = await waitMeasurement(created.id, { fetchImpl });
+        if (result) {
+          for (const probeResult of result.results || []) {
+            stickyIsps.add(ispLabel(probeResult?.probe || {}));
+            const entry = resultToEntry(target, probeResult, at, { landing });
+            if (entry) fresh.push(entry);
+          }
+          // 至少两网才有跨运营商比较的意义；一网也粘住（延迟仍可比），但会在下面报缺口
+          if (stickyIsps.size >= 2) sticky = created.id;
+          if (stickyIsps.size < EXPECTED_ISPS && !missingLogged) {
+            missingLogged = true;
+            const got = [...stickyIsps].filter((x) => x !== "CN").join("/") || "无";
+            const miss = ["CT", "CU", "CM"].filter((x) => !stickyIsps.has(x));
+            console.log(`探针缺口：只测到 ${got}（缺 ${miss.join("/")}），本轮按 ${stickyIsps.size} 网降级运行`);
+          }
+        }
+        continue;
+      }
       const result = await waitMeasurement(created.id, { fetchImpl });
       if (!result) continue;
       for (const probeResult of result.results || []) {
@@ -433,8 +459,34 @@ export async function runChinaProbe({ kv, fetchImpl = fetch, token = "", budget 
     verified = { all: snapshot.all.length, CT: snapshot.CT.length, CU: snapshot.CU.length, CM: snapshot.CM.length };
     console.log(`国内已验证快照：综合 ${verified.all} / 电信 ${verified.CT} / 联通 ${verified.CU} / 移动 ${verified.CM}`);
   }
-  await writeKvValue({ ...kv, key: STATE_KEY, value: JSON.stringify({ publicVerified, defaultIsp: ["CT", "CU", "CM"].includes(String(defaultIsp).toUpperCase()) ? String(defaultIsp).toUpperCase() : null, cursor: nextCursor, lastRunAt: at, tested: targets.length, results: fresh.length, ok: okCount, rateLimited, mode, landing: landing ? [...landing] : null, offLanding: offCount, verified: verified ?? state.verified ?? null, community: community ? community.all.length : null }), fetchImpl });
-  return { tested: targets.length, results: fresh.length, ok: okCount, rateLimited, verified };
+  const counts = { CT: 0, CU: 0, CM: 0 };
+  for (const e of fresh) {
+    const m = /^CN-(CT|CU|CM)$/.exec(String(e?.region || ""));
+    if (m) counts[m[1]] += 1;
+  }
+  const missing = ["CT", "CU", "CM"].filter((k) => counts[k] === 0);
+  if (missing.length) console.log(`本轮结果缺口：${missing.join("/")} 没有拿到任何探针结果`);
+  const nextState = {
+    publicVerified,
+    defaultIsp: ["CT", "CU", "CM"].includes(String(defaultIsp).toUpperCase()) ? String(defaultIsp).toUpperCase() : null,
+    cursor: nextCursor,
+    lastRunAt: at,
+    tested: targets.length,
+    results: fresh.length,
+    ok: okCount,
+    rateLimited,
+    mode,
+    landing: landing ? [...landing] : null,
+    offLanding: offCount,
+    verified: verified ?? state.verified ?? null,
+    community: community ? community.all.length : null,
+    // 本轮按运营商的结果条数 / 缺了哪一网 / 实际粘住的探针来自哪几网
+    perIsp: counts,
+    missingIsp: missing,
+    probeIsp: [...stickyIsps].filter((x) => x !== "CN"),
+  };
+  await writeKvValue({ ...kv, key: STATE_KEY, value: JSON.stringify(nextState), fetchImpl });
+  return { tested: targets.length, results: fresh.length, ok: okCount, rateLimited, verified, perIsp: counts, missingIsp: missing };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

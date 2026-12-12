@@ -13,7 +13,7 @@ import { applySnapshotFallback, CN_COMMUNITY_KEY, CN_VERIFIED_KEY, readSnapshot,
 import { applyHostRotation, readHostHealth, rotationEnabled } from "./host-health.js";
 import { getNodeConfig, getNodeConfigFromUrl, nodeConfigToTemplate, validateNodeConfig } from "../config/nodes.js";
 import { readBestIps, readBestIpsV6, readPendingCnIps } from "./kv.js";
-import { filterNodesByColo, isMeasuredOk, parseColoFilter, readMinNodes, readRttDropMs, sampleNodes, selectVerifiedNodes, withPreferredPort } from "./node-filter.js";
+import { coloHistogram, diversifyByColo, filterNodesByColo, isMeasuredOk, parseColoFilter, readColoMaxShare, readMinNodes, readRttDropMs, sampleNodes, selectVerifiedNodes, withPreferredPort } from "./node-filter.js";
 import { getPreferredPortOrder, NON_TLS_PORTS } from "../utils/ports.js";
 import { applyLandingToScores, workerLanding } from "../utils/landing.js";
 
@@ -308,6 +308,14 @@ async function buildSub(request, env, url, edgeProbe) {
   } else {
     // 默认（含 edgetunnel 探测）：固定输出 国内实测 ok > 手动置顶 > 过审池补齐，每次结果一致
     nodes = selectVerifiedNodes(colosFiltered, scores, { limit, env, fill: !landing });
+  }
+  // 落地机房分布写进日志，便于发现「50 个节点全押一个 colo」这类偏斜
+  if (!rankOff && nodes.length > 0) {
+    const hist = coloHistogram(nodes);
+    const top = Object.entries(hist).sort((a, b) => b[1] - a[1])[0];
+    if (top && top[1] > nodes.length * 0.6) {
+      console.log(`colo skew: ${top[0]} x${top[1]}/${nodes.length} (cap share ${readColoMaxShare(env)})`);
+    }
   }
   // P2-6: ?ip6=1 追加未实测 IPv6（不占 limit 名额、不进排名抽样；探测旁路不混入）
   if (!edgeProbe && url.searchParams.get("ip6") === "1") {

@@ -231,6 +231,112 @@ export function readMinNodes(env = {}) {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_MIN_NODES;
 }
 
+// 单个落地机房最多占名单的比例（默认 0.6）。0 = 不限，1 = 等于不限。
+// 为什么需要：实测 `/sub` 50 个节点里 44 个都是 HKG —— 排序没错（香港确实快），
+// 但全押一个机房等于把一个可用性问题换成一个可用性灾难：HKG 拥塞时整个订阅一起废。
+// 0.6 的意思是「最快的那个机房最多占 6 成，剩下 4 成给次快的其它机房」——
+// 既不打乱速度排序（前 30 个还是全 HKG），又留了退路。
+const DEFAULT_COLO_MAX_SHARE = 0.6;
+
+export function readColoMaxShare(env = {}) {
+  const raw = env.SUB_COLO_MAX_SHARE;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_COLO_MAX_SHARE;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_COLO_MAX_SHARE;
+  return Math.min(n, 1);
+}
+
+// 打散用的机房码：优先国内实测拿到的 userColo（真实入口），
+// 没有就用美国初筛的 colo —— 它对「你从国内会落到哪」不准（见 utils/colo.js 注释），
+// 但用来判断「这两个 IP 是不是同一台边缘」足够，比把未实测节点全当成「无机房」好。
+export function nodeColoCode(node) {
+  return String(node?.userColo || node?.colo || "").trim().toUpperCase();
+}
+
+// 按落地机房配额挑：rank 升序扫，每个 colo 最多 ceil(cap * share) 个。
+// 规则（顺序很重要）：
+//   1) 按配额挑，排在前面的先占位；超额的同机房节点进 overflow（不入选）
+//   2) overflow 里的节点可以「换」成 fallback 里其它机房的节点——只做等量替换，
+//      不新增、不插队，所以手动置顶/实测排序不会被打乱
+//   3) fallback 也换完了还有空位，才用 overflow 补回（宁可集中，也不给空订阅）
+// 早先版本把「补 overflow」放在「换 fallback」之前，结果 44 个 HKG 一补就补回去，等于没打散。
+export function diversifyByColo(nodes, { cap, share, coloOf = nodeColoCode, fallback = [] } = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const limit = Number.isFinite(Number(cap)) && Number(cap) > 0 ? Math.min(Number(cap), list.length) : list.length;
+  const ratio = Number.isFinite(Number(share)) && Number(share) >= 0 ? Math.min(Number(share), 1) : DEFAULT_COLO_MAX_SHARE;
+  if (limit === 0) return [];
+  if (ratio === 0) return list.slice(0, limit);
+
+  const perColoCap = Math.max(1, Math.ceil(limit * ratio));
+  const used = new Map();
+  const out = [];          // 保留原顺序的槽位
+  const overflow = [];     // { node, index } 超额，可被替换
+  const have = new Set();
+  const coloOfNode = (n) => String(coloOf(n) || "").trim().toUpperCase();
+
+  list.forEach((node, index) => {
+    if (index >= limit && out.length >= limit) return;
+    const code = coloOfNode(node);
+    if (code && (used.get(code) || 0) >= perColoCap) {
+      overflow.push({ node, index });
+      return;
+    }
+    if (code) used.set(code, (used.get(code) || 0) + 1);
+    out.push({ node, index });
+    have.add(node.address);
+  });
+
+  // 2) 等量替换：ovflow 换来 fallback 里「配额没满的其它机房」
+  if (overflow.length > 0) {
+    const pool = (Array.isArray(fallback) ? fallback : []).filter((n) => n && !have.has(n.address) && coloOfNode(n));
+    let p = 0;
+    for (const slot of overflow) {
+      if (p >= pool.length) break;
+      // 找一个配额没满的机房
+      let pick = null;
+      for (let i = p; i < pool.length; i++) {
+        const cand = pool[i];
+        const code = coloOfNode(cand);
+        if ((used.get(code) || 0) >= perColoCap) continue;
+        pick = cand;
+        pool.splice(i, 1); // 用掉就从候选里移除
+        p = 0;
+        break;
+      }
+      if (!pick) break;
+      const code = coloOfNode(pick);
+      used.set(code, (used.get(code) || 0) + 1);
+      have.add(pick.address);
+      // 就地替换，保持原位置（排序语义不变）
+      const at = out.findIndex((o) => o.index === slot.index);
+      if (at >= 0) out[at] = { node: pick, index: slot.index };
+      else out.push({ node: pick, index: slot.index });
+    }
+  }
+
+  // 3) 还有空位就用 overflow 补回（同机房多出来的，速度仍是最好的那批）
+  if (out.length < limit) {
+    for (const slot of overflow) {
+      if (out.length >= limit) break;
+      if (have.has(slot.node.address)) continue;
+      out.push(slot);
+      have.add(slot.node.address);
+    }
+  }
+
+  // 按原 index 排序 = 回到 rank 序 / 置顶优先级
+  return out.sort((a, b) => a.index - b.index).slice(0, limit).map((o) => o.node);
+}
+
+export function coloHistogram(nodes, coloOf = (n) => n?.userColo) {
+  const out = {};
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    const code = String(coloOf(node) || "").trim().toUpperCase() || "?";
+    out[code] = (out[code] || 0) + 1;
+  }
+  return out;
+}
+
 export function selectVerifiedNodes(nodes, scores, { limit, minNodes, env = {}, rttDropMs, fill = true } = {}) {
   const list = Array.isArray(nodes) ? nodes : [];
   const dropMs = rttDropMs ?? readRttDropMs(env);
@@ -258,5 +364,14 @@ export function selectVerifiedNodes(nodes, scores, { limit, minNodes, env = {}, 
   // 全部被判死时保留原列表，订阅不断流（开了白名单也一样：稳定优先，空订阅比落地不符更糟；
   // 实际很少走到这里，前面有落地合格的国内快照兜底）
   if (result.length === 0) result = list.slice();
-  return result.slice(0, cap);
+  // 按落地机房打散，避免 50 个节点全落在同一个 colo（SUB_COLO_MAX_SHARE=0 关闭）。
+  // fallback 传「整池没实测的节点」，配额满时可以掺进来保证机房多样性。
+  const fallback = rest.length > 0 ? rest.slice() : list.slice();
+  // 由 colo 打散决定「谁入选」，但顺序仍须满足原语义：实测 ok 的一律排在未实测之前。
+  // 打散会把 fallback 的未实测节点插到 overflow 的原位置（可能落在实测节点前面），
+  // 这里再做一次稳定分区，把未实测的挪到后面，两组内部各自保持 rank 顺序。
+  const picked = diversifyByColo(result, { cap, share: readColoMaxShare(env), fallback });
+  const measuredSet = new Set(measured.map((m) => m.node.address));
+  const isMeasured = (n) => measuredSet.has(n.address) || (n.userRtt != null && Number.isFinite(Number(n.userRtt)));
+  return [...picked.filter(isMeasured), ...picked.filter((n) => !isMeasured(n))].slice(0, cap);
 }

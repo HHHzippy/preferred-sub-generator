@@ -38,7 +38,9 @@ export async function handleStatus(request, env) {
     const raw = await env.SUB_KV?.get?.("CN_PROBE_STATE");
     if (raw) {
       const parsed = JSON.parse(raw);
-      cnProbe = { lastRunAt: parsed.lastRunAt || null, tested: parsed.tested ?? null, results: parsed.results ?? null, ok: parsed.ok ?? null, rateLimited: Boolean(parsed.rateLimited), verified: parsed.verified ?? null, publicVerified: Boolean(parsed.publicVerified) };
+      cnProbe = { lastRunAt: parsed.lastRunAt || null, tested: parsed.tested ?? null, results: parsed.results ?? null, ok: parsed.ok ?? null, rateLimited: Boolean(parsed.rateLimited), verified: parsed.verified ?? null, publicVerified: Boolean(parsed.publicVerified),
+        // 本轮实际拿到结果的运营商 / 缺了哪一网 / 粘住的探针来自哪几网
+        perIsp: parsed.perIsp ?? null, missingIsp: parsed.missingIsp ?? null, probeIsp: parsed.probeIsp ?? null };
     }
   } catch {
     cnProbe = null;
