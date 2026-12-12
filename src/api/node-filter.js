@@ -324,15 +324,9 @@ export function diversifyByColo(nodes, { cap, share, coloOf = nodeColoCode, fall
     }
   }
 
-  // 4) 最后才用未实测节点补（换不来多样性宁可少给，也不拿未知质量凑数）
-  if (out.length < limit) {
-    for (const node of Array.isArray(fallback) ? fallback : []) {
-      if (out.length >= limit) break;
-      if (!node || have.has(node.address)) continue;
-      out.push({ node, index: list.length + out.length });
-      have.add(node.address);
-    }
-  }
+  // 绝不追加池里的未实测节点来「凑满 limit」：limit 是上限，不是指标。
+  // 实测够几个就给几个——拿没测过的 IP 填满名单等于用随机性换数量，
+  // 与「实测 ok 的前置、未实测只补到 SUB_MIN_NODES」的原语义冲突。
 
   // 按原 index 排序 = 回到 rank 序 / 置顶优先级
   return out.sort((a, b) => a.index - b.index).slice(0, limit).map((o) => o.node);
