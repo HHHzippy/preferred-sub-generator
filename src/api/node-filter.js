@@ -314,13 +314,23 @@ export function diversifyByColo(nodes, { cap, share, coloOf = nodeColoCode, fall
     }
   }
 
-  // 3) 还有空位就用 overflow 补回（同机房多出来的，速度仍是最好的那批）
+  // 3) 还有空位就用 overflow 补回（同机房多出来的，仍然是最快的那批实测节点）
   if (out.length < limit) {
     for (const slot of overflow) {
       if (out.length >= limit) break;
       if (have.has(slot.node.address)) continue;
       out.push(slot);
       have.add(slot.node.address);
+    }
+  }
+
+  // 4) 最后才用未实测节点补（换不来多样性宁可少给，也不拿未知质量凑数）
+  if (out.length < limit) {
+    for (const node of Array.isArray(fallback) ? fallback : []) {
+      if (out.length >= limit) break;
+      if (!node || have.has(node.address)) continue;
+      out.push({ node, index: list.length + out.length });
+      have.add(node.address);
     }
   }
 
