@@ -369,12 +369,10 @@ export function selectVerifiedNodes(nodes, scores, { limit, minNodes, env = {}, 
   // 实际很少走到这里，前面有落地合格的国内快照兜底）
   if (result.length === 0) result = list.slice();
   // 按落地机房打散，避免 50 个节点全落在同一个 colo（SUB_COLO_MAX_SHARE=0 关闭）。
-  // fallback 传「整池没实测的节点」，配额满时可以掺进来保证机房多样性。
-  const fallback = rest.length > 0 ? rest.slice() : list.slice();
-  // 由 colo 打散决定「谁入选」，但顺序仍须满足原语义：实测 ok 的一律排在未实测之前。
-  // 打散会把 fallback 的未实测节点插到 overflow 的原位置（可能落在实测节点前面），
-  // 这里再做一次稳定分区，把未实测的挪到后面，两组内部各自保持 rank 顺序。
-  const picked = diversifyByColo(result, { cap, share: readColoMaxShare(env), fallback });
+  // 只从「已入选的这批」里做取舍：不同机房的实测节点在 step 1 就已经被挑进来了，
+  // 配额只在「同一机房挤爆」时才起作用。绝不拿池里的未实测节点来换多样性——
+  // 那等于用「没测过」替换「实测很快」，与这套系统唯一的真实信号相冲突。
+  const picked = diversifyByColo(result, { cap, share: readColoMaxShare(env) });
   const measuredSet = new Set(measured.map((m) => m.node.address));
   const isMeasured = (n) => measuredSet.has(n.address) || (n.userRtt != null && Number.isFinite(Number(n.userRtt)));
   return [...picked.filter(isMeasured), ...picked.filter((n) => !isMeasured(n))].slice(0, cap);

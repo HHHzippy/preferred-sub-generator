@@ -65,21 +65,37 @@ test("coloHistogram: 无 colo 的归到 ?，大小写归一", () => {
   assert.deepEqual(hist, { HKG: 2, "?": 1 });
 });
 
-test("selectVerifiedNodes: 端到端——HKG 偏斜被打散，实测仍然排在未实测前面", () => {
+test("selectVerifiedNodes: 端到端——实测的都给、未实测一个不掺", () => {
   const measured = [...mk(44, "HKG", 40), ...mk(3, "SIN", 150), ...mk(3, "LAX", 160)];
   const unmeasured = mk(20, "NRT", 0, false);
   const out = selectVerifiedNodes([...measured, ...unmeasured], scoresOf(measured), { limit: 50, minNodes: 10, env: {} });
   assert.equal(out.length, 50);
+  assert.equal(out.filter((n) => n.userRtt == null).length, 0, "不应引入未实测节点");
+});
+
+test("selectVerifiedNodes: 候选里只有单一机房时无法打散，保持全量（不给空订阅）", () => {
+  const measured = mk(44, "HKG", 40);
+  const out = selectVerifiedNodes(measured, scoresOf(measured), { limit: 50, minNodes: 10, env: {} });
+  assert.equal(out.length, 44);
+  assert.deepEqual(coloHistogram(out), { HKG: 44 });
+});
+
+test("selectVerifiedNodes: 有多机房候选时 HKG 被压到 60% 以内", () => {
+  // 60 个 HKG + 20 个其它机房，全部有实测 → 配额生效
+  const measured = [...mk(60, "HKG", 40), ...mk(10, "SIN", 150), ...mk(10, "LAX", 160)];
+  const out = selectVerifiedNodes(measured, scoresOf(measured), { limit: 50, minNodes: 10, env: {} });
   const hist = coloHistogram(out);
   assert.ok(hist.HKG <= 30, `HKG 应 <= 30，实际 ${JSON.stringify(hist)}`);
-  // 实测节点（有 userRtt）全部排在未实测之前
-  const firstUnmeasured = out.findIndex((n) => n.userRtt == null);
-  if (firstUnmeasured >= 0) {
-    assert.ok(
-      out.slice(firstUnmeasured).every((n) => n.userRtt == null),
-      "未实测节点不能插到实测节点前面",
-    );
-  }
+  assert.ok(Object.keys(hist).length >= 3, `应至少 3 个机房，实际 ${JSON.stringify(hist)}`);
+});
+
+test("selectVerifiedNodes: 实测不够时只给实测的，不拿池里的未实测填满 limit", () => {
+  // 只有 3 个实测 + 20 个未实测，limit=50 → 最多 3 + floor(10)
+  const measured = mk(3, "HKG", 50);
+  const unmeasured = mk(20, "NRT", 0, false);
+  const out = selectVerifiedNodes([...measured, ...unmeasured], scoresOf(measured), { limit: 50, minNodes: 10, env: {} });
+  assert.ok(out.length <= 10, `不该凑满 50，实际 ${out.length}`);
+  assert.ok(out.slice(0, 3).every((n) => n.userRtt != null), "实测的必须排最前");
 });
 
 // 移动探针：9808 时有时无，必须给备选 ASN
